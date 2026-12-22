@@ -35,13 +35,26 @@ describe("parseCatalog", () => {
           extractSubdir: "BepInExPack_GTFO",
           requireFile: "GTFO.exe",
         },
+        {
+          id: "gtfo-lobby-expansion",
+          name: "LobbyExpansion",
+          game: "GTFO",
+          description: "More players",
+          size: 4096,
+          filename: "LobbyExpansion.zip",
+          url: "https://example.com/lobby.zip",
+          version: "1.0.2",
+          extractTo: "BepInEx/plugins",
+          requireFile: "GTFO.exe",
+          requires: [" bepinexpack-gtfo ", "", "   ", 42, null],
+        },
       ],
     });
 
     const catalog = parseCatalog(raw);
     expect(catalog.version).toBe(1);
     expect(catalog.updatedAt).toBe("2026-01-01T00:00:00Z");
-    expect(catalog.mods).toHaveLength(2);
+    expect(catalog.mods).toHaveLength(3);
     expect(catalog.mods[0]).toEqual({
       id: "pack-1",
       name: "Pack One",
@@ -59,6 +72,7 @@ describe("parseCatalog", () => {
       extractTo: undefined,
       extractSubdir: undefined,
       requireFile: undefined,
+      requires: undefined,
     });
     expect(catalog.mods[1]).toEqual({
       id: "bepinexpack-gtfo",
@@ -77,6 +91,26 @@ describe("parseCatalog", () => {
       extractTo: ".",
       extractSubdir: "BepInExPack_GTFO",
       requireFile: "GTFO.exe",
+      requires: undefined,
+    });
+    expect(catalog.mods[2]).toEqual({
+      id: "gtfo-lobby-expansion",
+      name: "LobbyExpansion",
+      game: "GTFO",
+      description: "More players",
+      size: 4096,
+      filename: "LobbyExpansion.zip",
+      url: "https://example.com/lobby.zip",
+      version: "1.0.2",
+      minecraft: undefined,
+      loader: undefined,
+      forge: undefined,
+      fabric: undefined,
+      instanceName: undefined,
+      extractTo: "BepInEx/plugins",
+      extractSubdir: undefined,
+      requireFile: "GTFO.exe",
+      requires: ["bepinexpack-gtfo"],
     });
   });
 
@@ -102,6 +136,14 @@ describe("parseCatalog", () => {
           extractTo: ["."],
           extractSubdir: { bad: true },
           requireFile: 123,
+          requires: "not-an-array",
+        },
+        {
+          id: "empty-requires",
+          name: "Empty Requires",
+          game: "GTFO",
+          url: "https://example.com/mod2.zip",
+          requires: ["", "   ", 123, null],
         },
         { id: 123, name: "Missing string id", game: "GTA", url: "https://x" },
         null,
@@ -111,7 +153,7 @@ describe("parseCatalog", () => {
 
     const catalog = parseCatalog(raw);
     expect(catalog.updatedAt).toBeUndefined();
-    expect(catalog.mods).toHaveLength(1);
+    expect(catalog.mods).toHaveLength(2);
 
     const mod = catalog.mods[0];
     expect(mod.description).toBe("");
@@ -126,6 +168,8 @@ describe("parseCatalog", () => {
     expect(mod.extractTo).toBeUndefined();
     expect(mod.extractSubdir).toBeUndefined();
     expect(mod.requireFile).toBeUndefined();
+    expect(mod.requires).toBeUndefined();
+    expect(catalog.mods[1].requires).toBeUndefined();
     expect(() => isMinecraftPack(mod)).not.toThrow();
     expect(isMinecraftPack(mod)).toBe(false);
     expect(() => isExtractedZipMod(mod)).not.toThrow();

@@ -38,12 +38,14 @@ export function ModCard({
   state,
   installed,
   folder,
+  missingRequires = [],
   onInstall,
 }: {
   mod: Mod;
   state?: DownloadState;
   installed?: InstalledMod;
   folder?: string;
+  missingRequires?: string[];
   onInstall: () => void;
 }) {
   const status = state?.status ?? "idle";
@@ -169,13 +171,19 @@ export function ModCard({
             Set this game's folder in Settings first.
           </p>
         )}
+
+        {missingRequires.length > 0 && !busy && folderSet && (
+          <p className="text-xs text-amber-400/80">
+            Install {missingRequires.join(", ")} first.
+          </p>
+        )}
       </CardContent>
 
       <CardFooter>
         <Button
           className="w-full"
           size="sm"
-          disabled={busy || !folderSet}
+          disabled={busy || !folderSet || missingRequires.length > 0}
           variant={isInstalled && !updateAvailable ? "outline" : "brand"}
           onClick={onInstall}
         >

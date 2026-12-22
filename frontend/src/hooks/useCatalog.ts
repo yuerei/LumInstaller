@@ -26,6 +26,15 @@ function optString(value: unknown): string | undefined {
   return typeof value === "string" ? value : undefined;
 }
 
+function optStringArray(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined;
+  const list = value
+    .filter((v): v is string => typeof v === "string")
+    .map((v) => v.trim())
+    .filter((v) => v.length > 0);
+  return list.length > 0 ? list : undefined;
+}
+
 export function parseCatalog(raw: string): Catalog {
   const data = JSON.parse(raw) as unknown;
   if (typeof data !== "object" || data === null || Array.isArray(data)) {
@@ -65,6 +74,7 @@ export function parseCatalog(raw: string): Catalog {
     extractTo: optString(m.extractTo),
     extractSubdir: optString(m.extractSubdir),
     requireFile: optString(m.requireFile),
+    requires: optStringArray(m.requires),
   }));
 
   return {

@@ -4,6 +4,8 @@ import {
   ReconcileInstalled,
 } from "../../wailsjs/go/main/App";
 import type { main } from "../../wailsjs/go/models";
+import type { Mod } from "@/data/catalog";
+import type { DownloadState } from "@/hooks/useDownloads";
 
 export type InstalledMod = main.InstalledMod;
 
@@ -40,6 +42,36 @@ export function isInstalledInFolder(
   if (!normInstalled.startsWith(prefix)) return false;
   const rest = normInstalled.slice(prefix.length);
   return rest.length > 0;
+}
+
+/**
+ * Returns display names of any catalog dependencies declared in `mod.requires`
+ * that are not yet installed (persisted or freshly completed in this session)
+ * inside the active `folder`.
+ */
+export function getMissingRequires(
+  mod: Mod,
+  modsById: Record<string, Mod>,
+  folder: string | undefined,
+  installed: Record<string, InstalledMod>,
+  downloads: Record<string, DownloadState>,
+): string[] {
+  if (!mod.requires?.length) return [];
+  const normFolder = folder ? normalizePath(folder) : "";
+  const missing: string[] = [];
+  for (const depId of mod.requires) {
+    const installedHere = isInstalledInFolder(installed[depId]?.path, folder);
+    const dl = downloads[depId];
+    const sessionDoneHere =
+      dl?.status === "done" &&
+      Boolean(normFolder) &&
+      Boolean(dl.folder) &&
+      normalizePath(dl.folder!) === normFolder;
+    if (!installedHere && !sessionDoneHere) {
+      missing.push(modsById[depId]?.name ?? depId);
+    }
+  }
+  return missing;
 }
 
 export function useInstalled() {

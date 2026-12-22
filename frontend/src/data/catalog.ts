@@ -33,6 +33,8 @@ export interface Mod {
   extractSubdir?: string;
   /** Relative file path that must exist in the game folder before installing, e.g. "GTFO.exe". */
   requireFile?: string;
+  /** Catalog mod IDs that must be installed in the same game folder before installing this mod. */
+  requires?: string[];
 }
 
 export interface Catalog {

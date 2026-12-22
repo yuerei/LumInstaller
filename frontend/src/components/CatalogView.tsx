@@ -23,6 +23,7 @@ import {
 } from "@/components/ui/alert-dialog";
 import type { DownloadState } from "@/hooks/useDownloads";
 import {
+  getMissingRequires,
   isInstalledInFolder,
   type InstalledMod,
 } from "@/hooks/useInstalled";
@@ -64,6 +65,12 @@ export function CatalogView({
     return groups;
   }, [catalog]);
 
+  const modsById = useMemo(() => {
+    const map: Record<string, Mod> = {};
+    for (const mod of catalog.mods) map[mod.id] = mod;
+    return map;
+  }, [catalog]);
+
   const runInstall = useCallback(
     (mod: Mod) => onStartDownload(mod, folders[mod.game], onMarkInstalled),
     [onStartDownload, folders, onMarkInstalled],
@@ -78,7 +85,8 @@ export function CatalogView({
         !dest ||
         inFlightCheckRef.current.has(mod.id) ||
         curStatus === "downloading" ||
-        curStatus === "extracting"
+        curStatus === "extracting" ||
+        getMissingRequires(mod, modsById, dest, installed, downloads).length > 0
       ) {
         return;
       }
@@ -98,7 +106,7 @@ export function CatalogView({
       }
       runInstall(mod);
     },
-    [folders, downloads, runInstall],
+    [folders, downloads, modsById, installed, runInstall],
   );
 
   let body: React.ReactNode;
@@ -181,6 +189,13 @@ export function CatalogView({
             const scopedInstalled = isInstalledInFolder(rec?.path, folder)
               ? rec
               : undefined;
+            const missingRequires = getMissingRequires(
+              mod,
+              modsById,
+              folder,
+              installed,
+              downloads,
+            );
             return (
               <ModCard
                 key={mod.id}
@@ -188,6 +203,7 @@ export function CatalogView({
                 state={downloads[mod.id]}
                 installed={scopedInstalled}
                 folder={folder}
+                missingRequires={missingRequires}
                 onInstall={() => installMod(mod)}
               />
             );
