@@ -240,6 +240,14 @@ func (a *App) DefaultGameFolder(game string) (string, error) {
 		// None exist yet: return PrismLauncher's path without creating it so we
 		// don't falsely create %APPDATA%\PrismLauncher before installation.
 		return candidates[len(candidates)-1], nil
+	case "gtfo":
+		if steamPath := a.DetectSteamPath(); steamPath != "" {
+			gtfoDir := filepath.Join(steamPath, "steamapps", "common", "GTFO")
+			if info, err := os.Stat(gtfoDir); err == nil && info.IsDir() {
+				return gtfoDir, nil
+			}
+		}
+		return "", nil
 	default:
 		return "", nil
 	}

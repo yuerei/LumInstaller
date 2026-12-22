@@ -80,3 +80,17 @@ func TestDefaultGameFolder_UnknownGame(t *testing.T) {
 		t.Errorf("expected empty default for unknown game, got %q", got)
 	}
 }
+
+func TestDefaultGameFolder_GTFOOnlyReturnsExistingDir(t *testing.T) {
+	app := &App{}
+	got, err := app.DefaultGameFolder("GTFO")
+	if err != nil {
+		t.Fatalf("DefaultGameFolder(GTFO): %v", err)
+	}
+	if got != "" {
+		info, statErr := os.Stat(got)
+		if statErr != nil || !info.IsDir() {
+			t.Errorf("DefaultGameFolder(GTFO) returned non-existent dir %q: %v", got, statErr)
+		}
+	}
+}

@@ -297,3 +297,148 @@ func TestWriteInstanceCfg(t *testing.T) {
 		t.Errorf("instance.cfg missing name; got:\n%s", string(data))
 	}
 }
+
+func TestInstallZipMod_BepInExPackSubdir(t *testing.T) {
+	dest := t.TempDir()
+	zipPath := filepath.Join(dest, "BepInExPack_GTFO.zip")
+	makeZip(t, zipPath, map[string]string{
+		"manifest.json":                                   `{"name":"BepInExPack_GTFO"}`,
+		"icon.png":                                        "png",
+		"README.md":                                       "readme",
+		"BepInExPack_GTFO/winhttp.dll":                    "winhttp",
+		"BepInExPack_GTFO/doorstop_config.ini":            "[General]",
+		"BepInExPack_GTFO/BepInEx/core/BepInEx.Core.dll":  "core-dll",
+		"BepInExPack_GTFO/dotnet/System.Private.Core.dll": "dotnet-dll",
+	})
+
+	app := &App{}
+	gotPath, err := app.InstallZipMod("gtfo-bepinex", zipPath, dest, ".", "BepInExPack_GTFO")
+	if err != nil {
+		t.Fatalf("InstallZipMod: %v", err)
+	}
+
+	wantPath := filepath.Join(dest, "BepInEx")
+	if gotPath != wantPath {
+		t.Errorf("gotPath = %q, want %q", gotPath, wantPath)
+	}
+
+	for _, rel := range []string{
+		"winhttp.dll",
+		"doorstop_config.ini",
+		"BepInEx/core/BepInEx.Core.dll",
+		"dotnet/System.Private.Core.dll",
+	} {
+		if _, err := os.Stat(filepath.Join(dest, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("expected %q to be extracted: %v", rel, err)
+		}
+	}
+
+	for _, skipped := range []string{"manifest.json", "icon.png", "README.md", "BepInExPack_GTFO"} {
+		if _, err := os.Stat(filepath.Join(dest, skipped)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected %q not to be extracted into destFolder", skipped)
+		}
+	}
+
+	if _, err := os.Stat(zipPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected source zip to be deleted after successful extraction")
+	}
+}
+
+func TestInstallZipMod_PluginSkipsThunderstoreMetadata(t *testing.T) {
+	dest := t.TempDir()
+	zipPath := filepath.Join(dest, "LobbyExpansion.zip")
+	makeZip(t, zipPath, map[string]string{
+		"manifest.json":            `{"name":"LobbyExpansion"}`,
+		"icon.png":                 "png",
+		"README.md":                "readme",
+		"CHANGELOG.md":             "changelog",
+		"GTFO.LobbyExpansion.dll":  "plugin-dll",
+	})
+
+	app := &App{}
+	gotPath, err := app.InstallZipMod("gtfo-lobby-expansion", zipPath, dest, "BepInEx/plugins", "")
+	if err != nil {
+		t.Fatalf("InstallZipMod: %v", err)
+	}
+
+	wantPath := filepath.Join(dest, "BepInEx", "plugins", "GTFO.LobbyExpansion.dll")
+	if gotPath != wantPath {
+		t.Errorf("gotPath = %q, want %q", gotPath, wantPath)
+	}
+
+	data, err := os.ReadFile(wantPath)
+	if err != nil {
+		t.Fatalf("read extracted plugin: %v", err)
+	}
+	if string(data) != "plugin-dll" {
+		t.Errorf("plugin content = %q, want %q", string(data), "plugin-dll")
+	}
+
+	pluginsDir := filepath.Join(dest, "BepInEx", "plugins")
+	for _, meta := range []string{"manifest.json", "icon.png", "README.md", "CHANGELOG.md"} {
+		if _, err := os.Stat(filepath.Join(pluginsDir, meta)); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("expected Thunderstore metadata %q to be skipped", meta)
+		}
+	}
+
+	if _, err := os.Stat(zipPath); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("expected source zip to be deleted after successful extraction")
+	}
+}
+
+func TestInstallZipMod_SecurityAndEdgeCases(t *testing.T) {
+	dest := t.TempDir()
+	zipPath := filepath.Join(dest, "mod.zip")
+	makeZip(t, zipPath, map[string]string{
+		"BepInExPack_GTFO/winhttp.dll": "ok",
+	})
+
+	app := &App{}
+
+	// Empty destFolder rejected.
+	if _, err := app.InstallZipMod("m", zipPath, "  ", ".", ""); err == nil {
+		t.Errorf("expected error for empty destFolder")
+	}
+
+	// Traversal and absolute extractTo rejected.
+	for _, badTo := range []string{
+		"../escape",
+		`..\escape`,
+		"a/../../escape",
+		"/etc/evil",
+		`\Windows\System32`,
+		`C:\Windows`,
+		"C:relative",
+	} {
+		if _, err := app.InstallZipMod("m", zipPath, dest, badTo, ""); err == nil {
+			t.Errorf("InstallZipMod should reject extractTo=%q", badTo)
+		}
+	}
+
+	// Invalid extractSubdir rejected.
+	for _, badSub := range []string{"../bad", "a/../b", "./sub", "a//b", "bad\x00name"} {
+		if _, err := app.InstallZipMod("m", zipPath, dest, ".", badSub); err == nil {
+			t.Errorf("InstallZipMod should reject extractSubdir=%q", badSub)
+		}
+	}
+
+	// Non-matching extractSubdir returns an error and preserves the source zip.
+	if _, err := app.InstallZipMod("m", zipPath, dest, ".", "WrongPrefix"); err == nil || !strings.Contains(err.Error(), "no files matched") {
+		t.Fatalf("expected no-files-matched error, got: %v", err)
+	}
+	if _, err := os.Stat(zipPath); err != nil {
+		t.Errorf("source zip should not be deleted when extraction fails: %v", err)
+	}
+
+	// Zip-slip inside extractSubdir is still caught.
+	evilZip := filepath.Join(dest, "evil.zip")
+	makeZip(t, evilZip, map[string]string{
+		"BepInExPack_GTFO/../escape.txt": "pwned",
+	})
+	if _, err := app.InstallZipMod("evil", evilZip, dest, ".", "BepInExPack_GTFO"); err == nil || !strings.Contains(err.Error(), "illegal path") {
+		t.Fatalf("expected zip-slip error inside extractSubdir, got: %v", err)
+	}
+	if _, err := os.Stat(evilZip); err != nil {
+		t.Errorf("evil zip should not be deleted on error: %v", err)
+	}
+}

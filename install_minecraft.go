@@ -23,6 +23,8 @@ const (
 type extractOptions struct {
 	skip          func(name string) bool
 	onProgress    func(extracted, total int)
+	onExtracted   func(relPath string, isDir bool)
+	stripPrefix   string
 	maxEntryBytes int64
 	maxTotalBytes int64
 }
@@ -62,6 +64,97 @@ func isServerOnly(name string) bool {
 		return false
 	}
 	return serverOnlyFiles[strings.ToLower(name)]
+}
+
+// thunderstoreMetaFiles are top-level Thunderstore package metadata files
+// skipped when extracting plugin zips directly into a shared plugins folder.
+var thunderstoreMetaFiles = map[string]bool{
+	"manifest.json": true,
+	"icon.png":      true,
+	"readme.md":     true,
+	"changelog.md":  true,
+}
+
+func isThunderstoreMetadata(name string) bool {
+	if strings.ContainsAny(name, "/\\") {
+		return false
+	}
+	return thunderstoreMetaFiles[strings.ToLower(name)]
+}
+
+// resolveExtractDir validates extractTo as a relative subpath within destFolder
+// and returns the resolved target directory. Empty or "." resolves to destFolder.
+func resolveExtractDir(destFolder, extractTo string) (string, error) {
+	if strings.TrimSpace(destFolder) == "" {
+		return "", fmt.Errorf("destination folder is required")
+	}
+	for _, r := range extractTo {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("extractTo contains invalid control characters")
+		}
+	}
+
+	destAbs, err := filepath.Abs(destFolder)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve destination folder: %w", err)
+	}
+
+	trimmed := strings.TrimSpace(extractTo)
+	if trimmed == "" || trimmed == "." {
+		return filepath.Clean(destFolder), nil
+	}
+	if strings.HasPrefix(trimmed, "/") || strings.HasPrefix(trimmed, "\\") {
+		return "", fmt.Errorf("extractTo must be a relative path")
+	}
+	if len(trimmed) >= 2 && trimmed[1] == ':' &&
+		((trimmed[0] >= 'a' && trimmed[0] <= 'z') || (trimmed[0] >= 'A' && trimmed[0] <= 'Z')) {
+		return "", fmt.Errorf("extractTo must not include a drive prefix")
+	}
+	if filepath.IsAbs(trimmed) || filepath.VolumeName(trimmed) != "" {
+		return "", fmt.Errorf("extractTo must be a relative path")
+	}
+
+	norm := strings.ReplaceAll(trimmed, "\\", "/")
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == ".." {
+			return "", fmt.Errorf("extractTo escapes destination folder")
+		}
+	}
+
+	target := filepath.Join(destFolder, filepath.FromSlash(norm))
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve extract path: %w", err)
+	}
+	prefix := destAbs
+	if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+		prefix += string(os.PathSeparator)
+	}
+	if targetAbs != destAbs && !strings.HasPrefix(targetAbs, prefix) {
+		return "", fmt.Errorf("extractTo escapes destination folder")
+	}
+	return target, nil
+}
+
+// validateExtractSubdir normalizes an optional archive subdirectory prefix
+// (e.g. "BepInExPack_GTFO") and rejects empty/dot/traversal segments or control chars.
+func validateExtractSubdir(raw string) (string, error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("extractSubdir contains invalid control characters")
+		}
+	}
+	norm := strings.ReplaceAll(strings.TrimSpace(raw), "\\", "/")
+	norm = strings.Trim(norm, "/")
+	if norm == "" {
+		return "", nil
+	}
+	for _, seg := range strings.Split(norm, "/") {
+		if seg == "" || seg == "." || seg == ".." {
+			return "", fmt.Errorf("invalid extractSubdir %q", raw)
+		}
+	}
+	return norm, nil
 }
 
 // validateInstanceName validates a PrismLauncher instance folder name,
@@ -238,6 +331,112 @@ func (a *App) InstallMinecraftPack(modID, zipPath, instanceName, mcVersion, load
 	return instanceDir, nil
 }
 
+// InstallZipMod extracts a downloaded zip archive into destFolder (or a relative
+// extractTo subdirectory inside it), optionally stripping an archive extractSubdir
+// prefix. When extractSubdir is empty, top-level Thunderstore metadata files are
+// skipped so plugin zips do not overwrite each other's metadata. On success the
+// source zip is deleted and a marker path inside targetDir is returned for
+// installed-mod tracking and reconciliation.
+func (a *App) InstallZipMod(modID, zipPath, destFolder, extractTo, extractSubdir string) (string, error) {
+	targetDir, err := resolveExtractDir(destFolder, extractTo)
+	if err != nil {
+		return "", err
+	}
+	subdir, err := validateExtractSubdir(extractSubdir)
+	if err != nil {
+		return "", err
+	}
+
+	// Open and validate the zip BEFORE creating targetDir.
+	r, err := zip.OpenReader(zipPath)
+	if err != nil {
+		return "", fmt.Errorf("cannot open archive: %w", err)
+	}
+	zipClosed := false
+	closeZip := func() {
+		if !zipClosed {
+			_ = r.Close()
+			zipClosed = true
+		}
+	}
+	defer closeZip()
+
+	if err := os.MkdirAll(targetDir, 0o755); err != nil {
+		return "", fmt.Errorf("cannot create destination folder: %w", err)
+	}
+
+	var fileCount int
+	var singleFile string
+	topDirs := make(map[string]bool)
+	var bepInExDir string
+
+	opts := extractOptions{
+		stripPrefix: subdir,
+		onProgress: func(extracted, total int) {
+			a.emitInstall(modID, extracted, total, false, "Extracting…")
+		},
+		onExtracted: func(relPath string, isDir bool) {
+			clean := strings.Trim(strings.ReplaceAll(filepath.ToSlash(relPath), "\\", "/"), "/")
+			for strings.HasPrefix(clean, "./") {
+				clean = strings.TrimPrefix(clean, "./")
+			}
+			if clean == "" || clean == "." {
+				return
+			}
+			var top string
+			if idx := strings.Index(clean, "/"); idx > 0 {
+				top = clean[:idx]
+			} else if isDir {
+				top = clean
+			}
+			if top != "" && top != "." {
+				topDirs[top] = true
+				if strings.EqualFold(top, "BepInEx") && bepInExDir == "" {
+					bepInExDir = top
+				}
+			}
+			if !isDir {
+				fileCount++
+				if fileCount == 1 {
+					singleFile = filepath.FromSlash(clean)
+				}
+			}
+		},
+	}
+	if subdir == "" {
+		opts.skip = isThunderstoreMetadata
+	}
+
+	if err := extractZipReader(r, targetDir, opts); err != nil {
+		return "", err
+	}
+	if fileCount == 0 {
+		return "", fmt.Errorf("no files matched inside archive")
+	}
+
+	// Close the zip handle before removing it (required on Windows).
+	closeZip()
+	if err := os.Remove(zipPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+		if a.ctx != nil {
+			runtime.LogWarningf(a.ctx, "could not delete source zip: %v", err)
+		}
+	}
+
+	markerPath := targetDir
+	if fileCount == 1 {
+		markerPath = filepath.Join(targetDir, singleFile)
+	} else if bepInExDir != "" {
+		markerPath = filepath.Join(targetDir, bepInExDir)
+	} else if len(topDirs) == 1 {
+		for dir := range topDirs {
+			markerPath = filepath.Join(targetDir, dir)
+		}
+	}
+
+	a.emitInstall(modID, 1, 1, true, "Installed")
+	return markerPath, nil
+}
+
 // extractZip safely unpacks a Minecraft pack src into destDir, guarding
 // against zip-slip, skipping server-only files, and emitting install:progress.
 func (a *App) extractZip(modID, src, destDir string) error {
@@ -278,11 +477,29 @@ func extractZipReader(r *zip.ReadCloser, destDir string, opts extractOptions) er
 		destPrefix += string(os.PathSeparator)
 	}
 
+	stripPrefix := strings.Trim(strings.ReplaceAll(filepath.ToSlash(opts.stripPrefix), "\\", "/"), "/")
+
 	var totalWritten int64
 	total := len(r.File)
 	lastEmit := time.Now()
 	for i, f := range r.File {
-		if opts.skip != nil && opts.skip(f.Name) {
+		relName := f.Name
+		if stripPrefix != "" {
+			norm := strings.ReplaceAll(filepath.ToSlash(f.Name), "\\", "/")
+			for strings.HasPrefix(norm, "./") || strings.HasPrefix(norm, "/") {
+				norm = strings.TrimPrefix(norm, "./")
+				norm = strings.TrimPrefix(norm, "/")
+			}
+			if norm == stripPrefix || !strings.HasPrefix(norm, stripPrefix+"/") {
+				continue
+			}
+			relName = strings.TrimLeft(strings.TrimPrefix(norm, stripPrefix+"/"), "/")
+			if relName == "" {
+				continue
+			}
+		}
+
+		if opts.skip != nil && opts.skip(relName) {
 			continue
 		}
 
@@ -291,7 +508,7 @@ func extractZipReader(r *zip.ReadCloser, destDir string, opts extractOptions) er
 		}
 
 		// Zip-slip guard: the resolved target must stay inside destDir.
-		target := filepath.Join(destAbs, filepath.FromSlash(f.Name))
+		target := filepath.Join(destAbs, filepath.FromSlash(relName))
 		if target != destAbs && !strings.HasPrefix(target, destPrefix) {
 			return fmt.Errorf("illegal path in archive: %q", f.Name)
 		}
@@ -299,6 +516,9 @@ func extractZipReader(r *zip.ReadCloser, destDir string, opts extractOptions) er
 		if f.FileInfo().IsDir() {
 			if err := os.MkdirAll(target, 0o755); err != nil {
 				return fmt.Errorf("mkdir %q: %w", f.Name, err)
+			}
+			if opts.onExtracted != nil {
+				opts.onExtracted(relName, true)
 			}
 			continue
 		}
@@ -311,6 +531,9 @@ func extractZipReader(r *zip.ReadCloser, destDir string, opts extractOptions) er
 			return err
 		}
 		totalWritten += n
+		if opts.onExtracted != nil {
+			opts.onExtracted(relName, false)
+		}
 
 		if opts.onProgress != nil && time.Since(lastEmit) > 100*time.Millisecond {
 			opts.onProgress(i+1, total)
