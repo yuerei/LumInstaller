@@ -136,6 +136,58 @@ func resolveExtractDir(destFolder, extractTo string) (string, error) {
 	return target, nil
 }
 
+// VerifyGameFile checks that relFile exists as a non-directory file inside
+// destFolder before installing mods. Empty relFile is a no-op (returns nil).
+func (a *App) VerifyGameFile(destFolder, relFile string) error {
+	for _, r := range relFile {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("file path contains invalid control characters")
+		}
+	}
+	relFile = strings.TrimSpace(relFile)
+	if relFile == "" {
+		return nil
+	}
+
+	for _, r := range destFolder {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("game folder contains invalid control characters")
+		}
+	}
+	destFolder = strings.TrimSpace(destFolder)
+	if destFolder == "" {
+		return fmt.Errorf("game folder is not set")
+	}
+
+	target, err := resolveExtractDir(destFolder, relFile)
+	if err != nil {
+		return err
+	}
+	destAbs, err := filepath.Abs(destFolder)
+	if err != nil {
+		return fmt.Errorf("cannot resolve game folder: %w", err)
+	}
+	targetAbs, err := filepath.Abs(target)
+	if err != nil {
+		return fmt.Errorf("cannot resolve game file path: %w", err)
+	}
+	if targetAbs == destAbs {
+		return fmt.Errorf("invalid game file path %q", relFile)
+	}
+
+	info, err := os.Stat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("%s not found in %q — select the game folder in Settings", relFile, destFolder)
+		}
+		return fmt.Errorf("checking %s: %w", relFile, err)
+	}
+	if info.IsDir() {
+		return fmt.Errorf("%s not found in %q — select the game folder in Settings", relFile, destFolder)
+	}
+	return nil
+}
+
 // validateExtractSubdir normalizes an optional archive subdirectory prefix
 // (e.g. "BepInExPack_GTFO") and rejects empty/dot/traversal segments or control chars.
 func validateExtractSubdir(raw string) (string, error) {

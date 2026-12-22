@@ -442,3 +442,78 @@ func TestInstallZipMod_SecurityAndEdgeCases(t *testing.T) {
 		t.Errorf("evil zip should not be deleted on error: %v", err)
 	}
 }
+
+func TestVerifyGameFile(t *testing.T) {
+	root := t.TempDir()
+	gtfoDir := filepath.Join(root, "GTFO")
+	if err := os.MkdirAll(gtfoDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	exePath := filepath.Join(gtfoDir, "GTFO.exe")
+	if err := os.WriteFile(exePath, []byte("MZ"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{}
+
+	// Existing regular file succeeds (including trimmed spaces).
+	if err := app.VerifyGameFile(gtfoDir, "GTFO.exe"); err != nil {
+		t.Errorf("expected nil for existing GTFO.exe, got: %v", err)
+	}
+	if err := app.VerifyGameFile(" "+gtfoDir+" ", " GTFO.exe "); err != nil {
+		t.Errorf("expected nil for trimmed paths, got: %v", err)
+	}
+
+	// Empty relFile is a no-op even when destFolder is empty.
+	if err := app.VerifyGameFile(gtfoDir, ""); err != nil {
+		t.Errorf("expected nil for empty relFile, got: %v", err)
+	}
+	if err := app.VerifyGameFile("", "   "); err != nil {
+		t.Errorf("expected nil for whitespace-only relFile, got: %v", err)
+	}
+
+	// Empty destFolder returns an error when relFile is set.
+	if err := app.VerifyGameFile("   ", "GTFO.exe"); err == nil || !strings.Contains(err.Error(), "game folder is not set") {
+		t.Errorf("expected game-folder-not-set error, got: %v", err)
+	}
+
+	// Missing file returns an error mentioning GTFO.exe.
+	emptyDir := t.TempDir()
+	if err := app.VerifyGameFile(emptyDir, "GTFO.exe"); err == nil || !strings.Contains(err.Error(), "GTFO.exe") {
+		t.Errorf("expected missing-file error mentioning GTFO.exe, got: %v", err)
+	}
+
+	// Directory with the same name as the expected file is rejected.
+	dirAsFileRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dirAsFileRoot, "GTFO.exe"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.VerifyGameFile(dirAsFileRoot, "GTFO.exe"); err == nil || !strings.Contains(err.Error(), "GTFO.exe") {
+		t.Errorf("expected error when GTFO.exe is a directory, got: %v", err)
+	}
+
+	// Traversal, absolute paths, dot, and control characters are rejected.
+	for _, badRel := range []string{
+		"../GTFO.exe",
+		`..\GTFO.exe`,
+		"sub/../../GTFO.exe",
+		`C:\Games\GTFO\GTFO.exe`,
+		"/etc/passwd",
+		`\Windows\System32\cmd.exe`,
+		".",
+		"./",
+		"./.",
+		"GTFO\x00.exe",
+		"GTFO.exe\x7f",
+		"GTFO.exe\n",
+	} {
+		if err := app.VerifyGameFile(gtfoDir, badRel); err == nil {
+			t.Errorf("VerifyGameFile should reject relFile=%q", badRel)
+		}
+	}
+
+	// Control characters in destFolder are rejected.
+	if err := app.VerifyGameFile(gtfoDir+"\x00", "GTFO.exe"); err == nil {
+		t.Errorf("VerifyGameFile should reject destFolder with control characters")
+	}
+}
