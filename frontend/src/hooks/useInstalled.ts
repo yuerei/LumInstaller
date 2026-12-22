@@ -23,8 +23,9 @@ function normalizePath(p: string): string {
 
 /**
  * True when an installed record's path lives in the currently configured game
- * folder (exact match for legacy folder records, or direct child file/instance
- * directory inside `folder`). Case-insensitive and separator-agnostic.
+ * folder (exact match for legacy folder records, direct child file/instance
+ * directory, or nested path such as `BepInEx/plugins/Mod.dll` inside `folder`).
+ * Case-insensitive and separator-agnostic.
  */
 export function isInstalledInFolder(
   installedPath: string | undefined,
@@ -38,7 +39,7 @@ export function isInstalledInFolder(
   const prefix = normFolder.endsWith("/") ? normFolder : `${normFolder}/`;
   if (!normInstalled.startsWith(prefix)) return false;
   const rest = normInstalled.slice(prefix.length);
-  return rest.length > 0 && !rest.includes("/");
+  return rest.length > 0;
 }
 
 export function useInstalled() {
