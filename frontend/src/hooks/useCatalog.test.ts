@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { parseCatalog } from "./useCatalog";
+import { parseCatalog, parseCatalogSource } from "./useCatalog";
 import { isExtractedZipMod, isMinecraftPack } from "@/data/catalog";
 
 describe("parseCatalog", () => {
@@ -197,5 +197,16 @@ describe("parseCatalog", () => {
     expect(() => parseCatalog(JSON.stringify({ version: 1 }))).toThrow(
       "Catalog has no mods array",
     );
+  });
+});
+
+describe("parseCatalogSource", () => {
+  it("accepts remote and cache and rejects other values", () => {
+    expect(parseCatalogSource("remote")).toBe("remote");
+    expect(parseCatalogSource("cache")).toBe("cache");
+    expect(parseCatalogSource("disk")).toBeNull();
+    expect(parseCatalogSource(null)).toBeNull();
+    expect(parseCatalogSource(undefined)).toBeNull();
+    expect(parseCatalogSource(42)).toBeNull();
   });
 });

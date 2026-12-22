@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { deriveModCardFlags } from "./ModCard";
+import { deriveModCardFlags, getModCardActionLabel } from "./ModCard";
 import type { Mod } from "@/data/catalog";
 import type { DownloadState } from "@/hooks/useDownloads";
 import type { InstalledMod } from "@/hooks/useInstalled";
@@ -72,5 +72,73 @@ describe("deriveModCardFlags", () => {
     const flags = deriveModCardFlags(gtfoMod, undefined, rec, "D:\\Games\\GTFO");
     expect(flags.isInstalled).toBe(true);
     expect(flags.updateAvailable).toBe(true);
+  });
+});
+
+describe("getModCardActionLabel", () => {
+  it("shows chained prerequisite label when dependencies are missing", () => {
+    expect(
+      getModCardActionLabel({
+        downloading: false,
+        extracting: false,
+        updateAvailable: false,
+        isInstalled: false,
+        error: false,
+        missingRequires: ["BepInExPack GTFO"],
+      }),
+    ).toBe("Install (+ BepInExPack GTFO)");
+  });
+
+  it("returns expected labels for idle, update, reinstall, retry, and busy states", () => {
+    expect(
+      getModCardActionLabel({
+        downloading: false,
+        extracting: false,
+        updateAvailable: false,
+        isInstalled: false,
+        error: false,
+        missingRequires: [],
+      }),
+    ).toBe("Install");
+    expect(
+      getModCardActionLabel({
+        downloading: false,
+        extracting: false,
+        updateAvailable: true,
+        isInstalled: true,
+        error: false,
+        missingRequires: [],
+      }),
+    ).toBe("Update");
+    expect(
+      getModCardActionLabel({
+        downloading: false,
+        extracting: false,
+        updateAvailable: false,
+        isInstalled: true,
+        error: false,
+        missingRequires: [],
+      }),
+    ).toBe("Reinstall");
+    expect(
+      getModCardActionLabel({
+        downloading: false,
+        extracting: false,
+        updateAvailable: false,
+        isInstalled: false,
+        error: true,
+        missingRequires: [],
+      }),
+    ).toBe("Retry");
+    expect(
+      getModCardActionLabel({
+        downloading: true,
+        extracting: false,
+        updateAvailable: false,
+        isInstalled: false,
+        error: false,
+        missingRequires: [],
+      }),
+    ).toBe("Downloading…");
   });
 });

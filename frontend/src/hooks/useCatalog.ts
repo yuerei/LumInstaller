@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback, useRef } from "react";
+import { EventsOn } from "../../wailsjs/runtime/runtime";
 import { FetchCatalog } from "../../wailsjs/go/main/App";
 import {
   type Catalog,
@@ -8,6 +9,11 @@ import {
 } from "@/data/catalog";
 
 type Status = "loading" | "ready" | "error";
+export type CatalogSource = "remote" | "cache" | null;
+
+export function parseCatalogSource(value: unknown): CatalogSource {
+  return value === "remote" || value === "cache" ? value : null;
+}
 
 function isModRecord(value: unknown): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) {
@@ -89,12 +95,35 @@ export function useCatalog() {
   const [catalog, setCatalog] = useState<Catalog>(fallbackCatalog);
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
+  const [source, setSource] = useState<CatalogSource>(null);
   const reqIdRef = useRef(0);
+
+  useEffect(() => {
+    let off: (() => void) | undefined;
+    try {
+      off = EventsOn("catalog:source", (rawSource: unknown) => {
+        const parsed = parseCatalogSource(rawSource);
+        if (parsed !== null) {
+          setSource(parsed);
+        }
+      });
+    } catch {
+      // Wails runtime may be unavailable in unit tests or standalone previews.
+    }
+    return () => {
+      try {
+        off?.();
+      } catch {
+        /* ignore */
+      }
+    };
+  }, []);
 
   const load = useCallback(async () => {
     const reqId = ++reqIdRef.current;
     setStatus("loading");
     setError(null);
+    setSource(null);
     try {
       const raw = await FetchCatalog();
       if (reqId !== reqIdRef.current) return;
@@ -105,6 +134,7 @@ export function useCatalog() {
       console.error("catalog load failed", e);
       setError(String(e instanceof Error ? e.message : e));
       setCatalog(fallbackCatalog);
+      setSource(null);
       setStatus("error");
     }
   }, []);
@@ -116,5 +146,5 @@ export function useCatalog() {
     };
   }, [load]);
 
-  return { catalog, status, error, reload: load };
+  return { catalog, status, error, source, reload: load };
 }

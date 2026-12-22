@@ -233,6 +233,7 @@ describe("runModInstall", () => {
       expect.objectContaining({ path: "C:\\Mods\\GTAV\\menu.zip" }),
     );
     expect(state[plainMod.id].status).toBe("done");
+    expect(state[plainMod.id].installPath).toBe("C:\\Mods\\GTAV");
     expect(inFlight.size).toBe(0);
   });
 
@@ -276,6 +277,9 @@ describe("runModInstall", () => {
       "fabric",
       "1.20.1",
       "Cool Pack",
+      "C:\\Prism\\instances\\Cool Pack",
+    );
+    expect(state[packMod.id].installPath).toBe(
       "C:\\Prism\\instances\\Cool Pack",
     );
   });
@@ -536,6 +540,45 @@ describe("runModInstall", () => {
     expect(deps.recordInstalledMod).not.toHaveBeenCalled();
     expect(state[verifiedMod.id].status).toBe("error");
     expect(state[verifiedMod.id].error).toBe(errMsg);
+    expect(inFlight.size).toBe(0);
+  });
+
+  it("resets cleanly to idle without error when download is canceled", async () => {
+    let state: Record<string, DownloadState> = {};
+    const inFlight = new Set<string>();
+    const deps = {
+      inFlight,
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      download: vi.fn(async () => {
+        throw new Error("download aborted: DOWNLOAD_CANCELED");
+      }),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(),
+      recordInstalledMod: vi.fn(),
+      verifyGameFile: vi.fn(async () => {}),
+    };
+
+    const ok = await runModInstall(plainMod, "C:\\Mods\\GTAV", deps);
+    expect(ok).toBe(false);
+    expect(state[plainMod.id]).toEqual({
+      status: "idle",
+      percent: 0,
+      downloaded: 0,
+      total: 0,
+      speedBps: 0,
+      etaSeconds: 0,
+      folder: "C:\\Mods\\GTAV",
+    });
+    expect(state[plainMod.id].error).toBeUndefined();
+    expect(deps.installMinecraftPack).not.toHaveBeenCalled();
+    expect(deps.installZipMod).not.toHaveBeenCalled();
+    expect(deps.recordInstalledMod).not.toHaveBeenCalled();
     expect(inFlight.size).toBe(0);
   });
 });

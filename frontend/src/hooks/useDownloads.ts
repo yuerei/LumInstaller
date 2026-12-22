@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback, useRef } from "react";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
 import {
+  CancelDownload,
   Download,
   InstallMinecraftPack,
   InstallZipMod,
@@ -19,6 +20,8 @@ export interface DownloadState {
   etaSeconds: number;
   /** Destination folder used for this download/install. */
   folder?: string;
+  /** Directory path to open after install completes. */
+  installPath?: string;
   /** Human-readable status detail, e.g. "Extracting…". */
   message?: string;
   error?: string;
@@ -216,6 +219,9 @@ export async function runModInstall(
       console.error("record install failed", e);
     }
 
+    const openDir =
+      isPack || isExtractedZipMod(mod) ? installPath : destFolder;
+
     deps.setDownloads((prev) => ({
       ...prev,
       [mod.id]: {
@@ -223,17 +229,26 @@ export async function runModInstall(
         status: "done",
         percent: 100,
         folder: destFolder,
+        installPath: openDir,
       },
     }));
     return true;
   } catch (e) {
+    const errMsg = String(e instanceof Error ? e.message : e);
+    if (errMsg.includes("DOWNLOAD_CANCELED")) {
+      deps.setDownloads((prev) => ({
+        ...prev,
+        [mod.id]: { ...initial, status: "idle", folder: destFolder },
+      }));
+      return false;
+    }
     deps.setDownloads((prev) => ({
       ...prev,
       [mod.id]: {
         ...(prev[mod.id] ?? initial),
         status: "error",
         folder: destFolder,
-        error: String(e instanceof Error ? e.message : e),
+        error: errMsg,
       },
     }));
     return false;
@@ -286,5 +301,13 @@ export function useDownloads() {
     [],
   );
 
-  return { downloads, start };
+  const cancel = useCallback(async (modId: string) => {
+    try {
+      await CancelDownload(modId);
+    } catch (e) {
+      console.error("cancel download failed", e);
+    }
+  }, []);
+
+  return { downloads, start, cancel };
 }
