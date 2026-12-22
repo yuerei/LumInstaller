@@ -1,4 +1,5 @@
 import { AlertDialog as AlertDialogPrimitive } from "@base-ui/react/alert-dialog"
+import type { VariantProps } from "class-variance-authority"
 import { cn } from "cn"
 import { buttonVariants } from "@/components/ui/button"
 
@@ -70,11 +71,19 @@ function AlertDialogDescription({
 
 function AlertDialogAction({
   className,
+  variant = "brand",
   ...props
-}: AlertDialogPrimitive.Close.Props) {
+}: AlertDialogPrimitive.Close.Props & {
+  variant?: VariantProps<typeof buttonVariants>["variant"]
+}) {
   return (
     <AlertDialogPrimitive.Close
-      className={cn(buttonVariants({ variant: "brand", size: "sm" }), className)}
+      className={cn(
+        buttonVariants({ variant, size: "default" }),
+        variant === "destructive" &&
+          "bg-red-700 text-white hover:bg-red-600 focus-visible:ring-destructive/40 dark:bg-red-700 dark:hover:bg-red-600",
+        className
+      )}
       {...props}
     />
   )
@@ -86,7 +95,7 @@ function AlertDialogCancel({
 }: AlertDialogPrimitive.Close.Props) {
   return (
     <AlertDialogPrimitive.Close
-      className={cn(buttonVariants({ variant: "outline", size: "sm" }), className)}
+      className={cn(buttonVariants({ variant: "outline", size: "default" }), className)}
       {...props}
     />
   )

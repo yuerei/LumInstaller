@@ -1,9 +1,17 @@
 import type { ReactNode } from "react";
 import { cn } from "cn";
 
+export type BadgeTone = "muted" | "brand" | "success" | "warning";
+
+const TONE_STYLES: Record<BadgeTone, string> = {
+  muted: "bg-muted text-muted-foreground",
+  brand: "bg-brand/15 text-brand",
+  success: "bg-success/15 text-success",
+  warning: "bg-warning/15 text-warning",
+};
+
 /**
- * Small metadata pill. `tone="brand"` highlights with the accent; default is a
- * muted chip.
+ * Small metadata pill with restrained semantic tones.
  */
 export function Badge({
   children,
@@ -11,16 +19,14 @@ export function Badge({
   className,
 }: {
   children: ReactNode;
-  tone?: "muted" | "brand";
+  tone?: BadgeTone;
   className?: string;
 }) {
   return (
     <span
       className={cn(
-        "inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10px] font-medium",
-        tone === "brand"
-          ? "bg-brand/15 text-brand"
-          : "bg-muted text-muted-foreground",
+        "inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] leading-4 font-medium",
+        TONE_STYLES[tone],
         className,
       )}
     >

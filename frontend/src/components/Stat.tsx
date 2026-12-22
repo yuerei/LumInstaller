@@ -17,11 +17,14 @@ export function Stat({
 }) {
   return (
     <div className={cn("flex flex-col gap-0.5", className)}>
-      <span className="font-mono text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+      <span className="font-mono text-[11px] leading-4 font-medium uppercase tracking-wider text-muted-foreground whitespace-nowrap">
         {label}
       </span>
       <span
-        className={cn("text-sm font-semibold tabular-nums", valueClassName)}
+        className={cn(
+          "text-sm font-semibold tabular-nums whitespace-nowrap",
+          valueClassName,
+        )}
       >
         {value}
       </span>
