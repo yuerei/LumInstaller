@@ -3,9 +3,10 @@ import { EventsOn } from "../../wailsjs/runtime/runtime";
 import {
   Download,
   InstallMinecraftPack,
+  InstallZipMod,
   RecordInstalledMod,
 } from "../../wailsjs/go/main/App";
-import { type Mod, isMinecraftPack } from "@/data/catalog";
+import { type Mod, isExtractedZipMod, isMinecraftPack } from "@/data/catalog";
 import type { InstalledMod } from "@/hooks/useInstalled";
 
 export interface DownloadState {
@@ -107,6 +108,7 @@ export interface InstallDeps {
   ) => void;
   download: typeof Download;
   installMinecraftPack: typeof InstallMinecraftPack;
+  installZipMod: typeof InstallZipMod;
   recordInstalledMod: typeof RecordInstalledMod;
 }
 
@@ -158,6 +160,24 @@ export async function runModInstall(
         mod.minecraft || "",
         loader,
         loaderVersion,
+      );
+    } else if (isExtractedZipMod(mod)) {
+      deps.setDownloads((prev) => ({
+        ...prev,
+        [mod.id]: {
+          ...(prev[mod.id] ?? initial),
+          status: "extracting",
+          percent: 0,
+          folder: destFolder,
+          message: "Extracting mod…",
+        },
+      }));
+      installPath = await deps.installZipMod(
+        mod.id,
+        zipPath,
+        destFolder,
+        mod.extractTo!,
+        mod.extractSubdir || "",
       );
     }
 
@@ -249,6 +269,7 @@ export function useDownloads() {
           setDownloads,
           download: Download,
           installMinecraftPack: InstallMinecraftPack,
+          installZipMod: InstallZipMod,
           recordInstalledMod: RecordInstalledMod,
         },
         onInstalled,

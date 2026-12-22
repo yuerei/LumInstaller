@@ -46,6 +46,10 @@ export function InstallMinecraftPack(arg1, arg2, arg3, arg4, arg5, arg6) {
   return window['go']['main']['App']['InstallMinecraftPack'](arg1, arg2, arg3, arg4, arg5, arg6);
 }
 
+export function InstallZipMod(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['InstallZipMod'](arg1, arg2, arg3, arg4, arg5);
+}
+
 export function InstanceExists(arg1, arg2) {
   return window['go']['main']['App']['InstanceExists'](arg1, arg2);
 }

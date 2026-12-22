@@ -24,6 +24,8 @@ export function GetInstalledMods():Promise<Array<main.InstalledMod>>;
 
 export function InstallMinecraftPack(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<string>;
 
+export function InstallZipMod(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string):Promise<string>;
+
 export function InstanceExists(arg1:string,arg2:string):Promise<boolean>;
 
 export function IsPrismLauncherInstalled():Promise<boolean>;

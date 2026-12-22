@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { isMinecraftPack, loaderLabel, type Mod } from "./catalog";
+import {
+  isExtractedZipMod,
+  isMinecraftPack,
+  loaderLabel,
+  type Mod,
+} from "./catalog";
 
 const baseMod: Mod = {
   id: "rlcraft",
@@ -29,6 +34,41 @@ describe("isMinecraftPack", () => {
     expect(isMinecraftPack({ ...baseMod, minecraft: undefined })).toBe(false);
     expect(isMinecraftPack({ ...baseMod, filename: "mod.jar" })).toBe(false);
     expect(isMinecraftPack({ ...baseMod, filename: "" })).toBe(false);
+  });
+});
+
+describe("isExtractedZipMod", () => {
+  const gtfoMod: Mod = {
+    id: "bepinexpack-gtfo",
+    name: "BepInExPack GTFO",
+    game: "GTFO",
+    description: "BepInEx pack for GTFO.",
+    size: 1024,
+    filename: "BepInEx-BepInExPack_GTFO-3.2.4.zip",
+    url: "https://example.com/bepinex.zip",
+    extractTo: ".",
+    extractSubdir: "BepInExPack_GTFO",
+  };
+
+  it("returns true for zip mods with extractTo set", () => {
+    expect(isExtractedZipMod(gtfoMod)).toBe(true);
+    expect(
+      isExtractedZipMod({
+        ...gtfoMod,
+        filename: "Plugin.ZIP",
+        extractTo: "BepInEx/plugins",
+        extractSubdir: undefined,
+      }),
+    ).toBe(true);
+  });
+
+  it("returns false when extractTo is missing/empty or file is not a zip", () => {
+    expect(isExtractedZipMod({ ...gtfoMod, extractTo: undefined })).toBe(false);
+    expect(isExtractedZipMod({ ...gtfoMod, extractTo: "" })).toBe(false);
+    expect(isExtractedZipMod({ ...gtfoMod, filename: "plugin.dll" })).toBe(
+      false,
+    );
+    expect(isExtractedZipMod({ ...gtfoMod, filename: "" })).toBe(false);
   });
 });
 

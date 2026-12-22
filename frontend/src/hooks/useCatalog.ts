@@ -62,6 +62,8 @@ export function parseCatalog(raw: string): Catalog {
     forge: optString(m.forge),
     fabric: optString(m.fabric),
     instanceName: optString(m.instanceName),
+    extractTo: optString(m.extractTo),
+    extractSubdir: optString(m.extractSubdir),
   }));
 
   return {

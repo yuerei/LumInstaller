@@ -26,7 +26,12 @@ import {
   isInstalledInFolder,
   type InstalledMod,
 } from "@/hooks/useInstalled";
-import { type Mod, isMinecraftPack, loaderLabel } from "@/data/catalog";
+import {
+  type Mod,
+  isExtractedZipMod,
+  isMinecraftPack,
+  loaderLabel,
+} from "@/data/catalog";
 
 export function ModCard({
   mod,
@@ -51,6 +56,7 @@ export function ModCard({
   const error = status === "error";
   const busy = downloading || extracting;
   const isPack = isMinecraftPack(mod);
+  const isExtractedZip = isExtractedZipMod(mod);
 
   // Persisted install state scoped to the active game folder. An update is
   // available when a record exists in this folder with a different version.
@@ -128,7 +134,8 @@ export function ModCard({
             <Progress value={state?.percent ?? 0} className="h-1.5" />
             <p className="flex items-center gap-1.5 text-xs text-brand">
               <Loader2 className="size-3.5 animate-spin" />
-              {state?.message ?? "Installing instance…"}
+              {state?.message ??
+                (isPack ? "Installing instance…" : "Extracting…")}
             </p>
           </div>
         )}
@@ -136,7 +143,11 @@ export function ModCard({
         {sessionDone && (
           <p className="flex items-center gap-1.5 text-xs text-brand">
             <Check className="size-3.5" />
-            {isPack ? "Instance ready" : "Download complete"}
+            {isPack
+              ? "Instance ready"
+              : isExtractedZip
+                ? "Mod installed"
+                : "Download complete"}
           </p>
         )}
 

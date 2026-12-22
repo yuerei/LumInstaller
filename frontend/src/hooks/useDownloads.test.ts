@@ -33,6 +33,19 @@ const packMod: Mod = {
   fabric: "0.16.9",
 };
 
+const extractedZipMod: Mod = {
+  id: "bepinexpack-gtfo",
+  name: "BepInExPack GTFO",
+  game: "GTFO",
+  description: "BepInEx pack",
+  size: 8192,
+  filename: "BepInEx-BepInExPack_GTFO-3.2.4.zip",
+  url: "https://example.com/bepinex.zip",
+  version: "3.2.4",
+  extractTo: ".",
+  extractSubdir: "BepInExPack_GTFO",
+};
+
 describe("applyDownloadProgress", () => {
   it("keeps status as downloading even when done: true arrives", () => {
     const prev: Record<string, DownloadState> = {
@@ -172,6 +185,7 @@ describe("runModInstall", () => {
       () => new Promise<string>((r) => (resolveDownload = r)),
     );
     const installMinecraftPack = vi.fn();
+    const installZipMod = vi.fn();
     const recordInstalledMod = vi.fn(async () => {});
     const onInstalled = vi.fn<(rec: InstalledMod) => void>();
 
@@ -186,6 +200,7 @@ describe("runModInstall", () => {
       },
       download,
       installMinecraftPack,
+      installZipMod,
       recordInstalledMod,
     };
 
@@ -200,6 +215,7 @@ describe("runModInstall", () => {
     expect(await first).toBe(true);
 
     expect(installMinecraftPack).not.toHaveBeenCalled();
+    expect(installZipMod).not.toHaveBeenCalled();
     expect(recordInstalledMod).toHaveBeenCalledWith(
       "gtav-menu",
       "Menu",
@@ -232,12 +248,14 @@ describe("runModInstall", () => {
       },
       download: vi.fn(async () => "C:\\Prism\\instances\\pack.zip"),
       installMinecraftPack: vi.fn(async () => "C:\\Prism\\instances\\Cool Pack"),
+      installZipMod: vi.fn(),
       recordInstalledMod: vi.fn(async () => {}),
     };
 
     const ok = await runModInstall(packMod, "C:\\Prism\\instances", deps);
     expect(ok).toBe(true);
     expect(statuses).toEqual(["downloading", "extracting", "done"]);
+    expect(deps.installZipMod).not.toHaveBeenCalled();
     expect(deps.installMinecraftPack).toHaveBeenCalledWith(
       "mc-pack",
       "C:\\Prism\\instances\\pack.zip",
@@ -274,6 +292,7 @@ describe("runModInstall", () => {
         throw new Error("disk full");
       }),
       installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(),
       recordInstalledMod: vi.fn(),
     };
 
@@ -282,5 +301,111 @@ describe("runModInstall", () => {
     expect(state[plainMod.id].status).toBe("error");
     expect(state[plainMod.id].error).toBe("disk full");
     expect(inFlight.size).toBe(0);
+  });
+
+  it("invokes installZipMod and records returned installPath for extracted zip mods", async () => {
+    let state: Record<string, DownloadState> = {};
+    const statuses: string[] = [];
+    const messages: (string | undefined)[] = [];
+    const onInstalled = vi.fn<(rec: InstalledMod) => void>();
+    const deps = {
+      inFlight: new Set<string>(),
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+        statuses.push(state[extractedZipMod.id].status);
+        messages.push(state[extractedZipMod.id].message);
+      },
+      download: vi.fn(
+        async () => "C:\\Games\\GTFO\\BepInEx-BepInExPack_GTFO-3.2.4.zip",
+      ),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(async () => "C:\\Games\\GTFO"),
+      recordInstalledMod: vi.fn(async () => {}),
+    };
+
+    const ok = await runModInstall(
+      extractedZipMod,
+      "C:\\Games\\GTFO",
+      deps,
+      onInstalled,
+    );
+    expect(ok).toBe(true);
+    expect(statuses).toEqual(["downloading", "extracting", "done"]);
+    expect(messages[1]).toBe("Extracting mod…");
+    expect(deps.installMinecraftPack).not.toHaveBeenCalled();
+    expect(deps.installZipMod).toHaveBeenCalledWith(
+      "bepinexpack-gtfo",
+      "C:\\Games\\GTFO\\BepInEx-BepInExPack_GTFO-3.2.4.zip",
+      "C:\\Games\\GTFO",
+      ".",
+      "BepInExPack_GTFO",
+    );
+    expect(deps.recordInstalledMod).toHaveBeenCalledWith(
+      "bepinexpack-gtfo",
+      "BepInExPack GTFO",
+      "GTFO",
+      "3.2.4",
+      "",
+      "",
+      "",
+      "C:\\Games\\GTFO",
+    );
+    expect(onInstalled).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "C:\\Games\\GTFO" }),
+    );
+  });
+
+  it("passes empty extractSubdir to installZipMod when omitted", async () => {
+    let state: Record<string, DownloadState> = {};
+    const pluginMod: Mod = {
+      ...extractedZipMod,
+      id: "gtfo-lobby-expansion",
+      name: "LobbyExpansion",
+      filename: "Cactus-LobbyExpansion-1.0.2.zip",
+      version: "1.0.2",
+      extractTo: "BepInEx/plugins",
+      extractSubdir: undefined,
+    };
+    const deps = {
+      inFlight: new Set<string>(),
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      download: vi.fn(
+        async () => "C:\\Games\\GTFO\\Cactus-LobbyExpansion-1.0.2.zip",
+      ),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(async () => "C:\\Games\\GTFO\\BepInEx\\plugins"),
+      recordInstalledMod: vi.fn(async () => {}),
+    };
+
+    const ok = await runModInstall(pluginMod, "C:\\Games\\GTFO", deps);
+    expect(ok).toBe(true);
+    expect(deps.installZipMod).toHaveBeenCalledWith(
+      "gtfo-lobby-expansion",
+      "C:\\Games\\GTFO\\Cactus-LobbyExpansion-1.0.2.zip",
+      "C:\\Games\\GTFO",
+      "BepInEx/plugins",
+      "",
+    );
+    expect(deps.recordInstalledMod).toHaveBeenCalledWith(
+      "gtfo-lobby-expansion",
+      "LobbyExpansion",
+      "GTFO",
+      "1.0.2",
+      "",
+      "",
+      "",
+      "C:\\Games\\GTFO\\BepInEx\\plugins",
+    );
+    expect(state[pluginMod.id].status).toBe("done");
   });
 });

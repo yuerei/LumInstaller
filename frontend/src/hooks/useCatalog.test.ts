@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import { parseCatalog } from "./useCatalog";
-import { isMinecraftPack } from "@/data/catalog";
+import { isExtractedZipMod, isMinecraftPack } from "@/data/catalog";
 
 describe("parseCatalog", () => {
   it("parses a valid catalog with mods and optional metadata", () => {
@@ -22,13 +22,25 @@ describe("parseCatalog", () => {
           fabric: "0.16.9",
           instanceName: "PackOne",
         },
+        {
+          id: "bepinexpack-gtfo",
+          name: "BepInExPack GTFO",
+          game: "GTFO",
+          description: "BepInEx pack",
+          size: 8192,
+          filename: "BepInEx.zip",
+          url: "https://example.com/bepinex.zip",
+          version: "3.2.4",
+          extractTo: ".",
+          extractSubdir: "BepInExPack_GTFO",
+        },
       ],
     });
 
     const catalog = parseCatalog(raw);
     expect(catalog.version).toBe(1);
     expect(catalog.updatedAt).toBe("2026-01-01T00:00:00Z");
-    expect(catalog.mods).toHaveLength(1);
+    expect(catalog.mods).toHaveLength(2);
     expect(catalog.mods[0]).toEqual({
       id: "pack-1",
       name: "Pack One",
@@ -43,6 +55,25 @@ describe("parseCatalog", () => {
       forge: undefined,
       fabric: "0.16.9",
       instanceName: "PackOne",
+      extractTo: undefined,
+      extractSubdir: undefined,
+    });
+    expect(catalog.mods[1]).toEqual({
+      id: "bepinexpack-gtfo",
+      name: "BepInExPack GTFO",
+      game: "GTFO",
+      description: "BepInEx pack",
+      size: 8192,
+      filename: "BepInEx.zip",
+      url: "https://example.com/bepinex.zip",
+      version: "3.2.4",
+      minecraft: undefined,
+      loader: undefined,
+      forge: undefined,
+      fabric: undefined,
+      instanceName: undefined,
+      extractTo: ".",
+      extractSubdir: "BepInExPack_GTFO",
     });
   });
 
@@ -65,6 +96,8 @@ describe("parseCatalog", () => {
           forge: { bad: 1 },
           fabric: null,
           instanceName: 999,
+          extractTo: ["."],
+          extractSubdir: { bad: true },
         },
         { id: 123, name: "Missing string id", game: "GTA", url: "https://x" },
         null,
@@ -86,8 +119,12 @@ describe("parseCatalog", () => {
     expect(mod.forge).toBeUndefined();
     expect(mod.fabric).toBeUndefined();
     expect(mod.instanceName).toBeUndefined();
+    expect(mod.extractTo).toBeUndefined();
+    expect(mod.extractSubdir).toBeUndefined();
     expect(() => isMinecraftPack(mod)).not.toThrow();
     expect(isMinecraftPack(mod)).toBe(false);
+    expect(() => isExtractedZipMod(mod)).not.toThrow();
+    expect(isExtractedZipMod(mod)).toBe(false);
   });
 
   it("handles empty mods arrays", () => {

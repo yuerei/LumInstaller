@@ -25,6 +25,12 @@ export interface Mod {
   fabric?: string;
   /** PrismLauncher instance folder/display name, e.g. "RLCraft". */
   instanceName?: string;
+
+  // --- Generic zip-mod extraction metadata (optional) ---
+  /** Relative path under the game folder to extract into, e.g. "." or "BepInEx/plugins". */
+  extractTo?: string;
+  /** Optional subfolder inside the zip whose contents are extracted with prefix stripped. */
+  extractSubdir?: string;
 }
 
 export interface Catalog {
@@ -46,6 +52,14 @@ export function isMinecraftPack(mod: Mod): boolean {
     Boolean(mod.minecraft) &&
     mod.filename.toLowerCase().endsWith(".zip")
   );
+}
+
+/**
+ * True when a mod entry is a zip archive that should be extracted into the
+ * game folder (under `mod.extractTo`).
+ */
+export function isExtractedZipMod(mod: Mod): boolean {
+  return Boolean(mod.extractTo) && mod.filename.toLowerCase().endsWith(".zip");
 }
 
 /** Human-readable loader name for a modpack ("Forge" is the default). */
