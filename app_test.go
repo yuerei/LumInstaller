@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func withTestTLSServer(t *testing.T, handler http.Handler) *httptest.Server {
@@ -499,5 +500,102 @@ func TestPatchPrismAccount_FreshCorruptReadErrAndNoDuplicateID(t *testing.T) {
 	}
 	if err := app.PatchPrismAccount("Alice"); err == nil || !strings.Contains(err.Error(), "reading accounts.json") {
 		t.Fatalf("expected reading accounts.json error, got: %v", err)
+	}
+}
+
+func TestCancelDownload_AbortsInFlightAndCleansTempFile(t *testing.T) {
+	started := make(chan struct{})
+	tlsSrv := withTestTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1048576")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(make([]byte, 8192))
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-started:
+		default:
+			close(started)
+		}
+		<-r.Context().Done()
+	}))
+
+	dest := t.TempDir()
+	app := NewApp()
+	// Canceling an unknown modID is a safe no-op.
+	app.CancelDownload("nonexistent")
+
+	type dlResult struct {
+		path string
+		err  error
+	}
+	resCh := make(chan dlResult, 1)
+	go func() {
+		p, err := app.Download("mod-cancel", tlsSrv.URL+"/big.zip", dest, "big.zip", "")
+		resCh <- dlResult{path: p, err: err}
+	}()
+
+	select {
+	case <-started:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for download request to start")
+	}
+
+	// Wait until the partial temp file is created on disk before canceling.
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		entries, err := os.ReadDir(dest)
+		if err == nil && len(entries) > 0 {
+			break
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+
+	app.CancelDownload("mod-cancel")
+
+	var res dlResult
+	select {
+	case res = <-resCh:
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for canceled download to return")
+	}
+
+	if res.err == nil || !strings.Contains(res.err.Error(), "DOWNLOAD_CANCELED") {
+		t.Fatalf("expected DOWNLOAD_CANCELED error, got path=%q err=%v", res.path, res.err)
+	}
+	if res.path != "" {
+		t.Errorf("expected empty path on cancel, got %q", res.path)
+	}
+
+	entries, err := os.ReadDir(dest)
+	if err != nil {
+		t.Fatalf("ReadDir: %v", err)
+	}
+	if len(entries) != 0 {
+		t.Errorf("expected partial temp file to be removed, found %d entries", len(entries))
+	}
+}
+
+func TestOpenFolder_Validation(t *testing.T) {
+	app := NewApp()
+
+	if err := app.OpenFolder(""); err == nil {
+		t.Errorf("OpenFolder(\"\") should reject empty path")
+	}
+	if err := app.OpenFolder("   "); err == nil {
+		t.Errorf("OpenFolder(\"   \") should reject whitespace-only path")
+	}
+
+	missing := filepath.Join(t.TempDir(), "does-not-exist")
+	if err := app.OpenFolder(missing); err == nil {
+		t.Errorf("OpenFolder(%q) should reject non-existent path", missing)
+	}
+
+	filePath := filepath.Join(t.TempDir(), "not-a-dir.txt")
+	if err := os.WriteFile(filePath, []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.OpenFolder(filePath); err == nil {
+		t.Errorf("OpenFolder(%q) should reject regular file", filePath)
 	}
 }

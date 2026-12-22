@@ -10,6 +10,10 @@ export function ApplySteamPatch(arg1) {
   return window['go']['main']['App']['ApplySteamPatch'](arg1);
 }
 
+export function CancelDownload(arg1) {
+  return window['go']['main']['App']['CancelDownload'](arg1);
+}
+
 export function CheckForUpdate() {
   return window['go']['main']['App']['CheckForUpdate']();
 }
@@ -60,6 +64,10 @@ export function IsPrismLauncherInstalled() {
 
 export function IsSteamRunning() {
   return window['go']['main']['App']['IsSteamRunning']();
+}
+
+export function OpenFolder(arg1) {
+  return window['go']['main']['App']['OpenFolder'](arg1);
 }
 
 export function PatchPrismAccount(arg1) {

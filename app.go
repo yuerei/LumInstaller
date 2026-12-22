@@ -15,6 +15,7 @@ import (
 	"path"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,14 +24,21 @@ import (
 
 // App struct
 type App struct {
-	ctx           context.Context
-	appUpdating   atomic.Bool
-	steamPatching atomic.Bool
+	ctx               context.Context
+	appUpdating       atomic.Bool
+	steamPatching     atomic.Bool
+	downloadMu        sync.Mutex
+	downloadCancels   map[string]context.CancelFunc
+	downloadCancelSeq map[string]uint64
+	nextDownloadSeq   uint64
 }
 
 // NewApp creates a new App application struct
 func NewApp() *App {
-	return &App{}
+	return &App{
+		downloadCancels:   make(map[string]context.CancelFunc),
+		downloadCancelSeq: make(map[string]uint64),
+	}
 }
 
 // startup is called when the app starts. The context is saved
@@ -197,6 +205,9 @@ func downloadFileWithClient(ctx context.Context, client *http.Client, rawURL, de
 	}
 
 	for {
+		if err := ctx.Err(); err != nil {
+			return 0, total, err
+		}
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
 			chunk := buf[:n]
@@ -220,6 +231,9 @@ func downloadFileWithClient(ctx context.Context, client *http.Client, rawURL, de
 		}
 	}
 
+	if err := ctx.Err(); err != nil {
+		return 0, total, err
+	}
 	if err := tmpFile.Close(); err != nil {
 		return 0, total, fmt.Errorf("closing downloaded file: %w", err)
 	}
@@ -384,6 +398,7 @@ func (a *App) FetchCatalog() (string, error) {
 		_ = writeFileAtomic(path, body, 0o644)
 	}
 
+	a.emitCatalogSource("remote")
 	return string(body), nil
 }
 
@@ -401,7 +416,15 @@ func (a *App) cachedCatalog(fetchErr error) (string, error) {
 	if !isValidCatalogJSON(data) {
 		return "", fmt.Errorf("%w (cached catalog is corrupt)", fetchErr)
 	}
+	a.emitCatalogSource("cache")
 	return string(data), nil
+}
+
+func (a *App) emitCatalogSource(source string) {
+	if a.ctx == nil {
+		return
+	}
+	runtime.EventsEmit(a.ctx, "catalog:source", source)
 }
 
 // DownloadProgress is the payload we emit to the frontend as a download runs.
@@ -488,17 +511,78 @@ func (a *App) Download(modID, rawURL, destFolder, filename, expectedSha256 strin
 		return "", fmt.Errorf("download path escapes destination folder")
 	}
 
+	ctx, cancel := context.WithCancel(a.reqCtx())
+	a.downloadMu.Lock()
+	if a.downloadCancels == nil {
+		a.downloadCancels = make(map[string]context.CancelFunc)
+	}
+	if a.downloadCancelSeq == nil {
+		a.downloadCancelSeq = make(map[string]uint64)
+	}
+	if prev, ok := a.downloadCancels[modID]; ok {
+		prev()
+	}
+	a.nextDownloadSeq++
+	seq := a.nextDownloadSeq
+	a.downloadCancels[modID] = cancel
+	a.downloadCancelSeq[modID] = seq
+	a.downloadMu.Unlock()
+	defer func() {
+		a.downloadMu.Lock()
+		if a.downloadCancelSeq[modID] == seq {
+			delete(a.downloadCancels, modID)
+			delete(a.downloadCancelSeq, modID)
+		}
+		a.downloadMu.Unlock()
+		cancel()
+	}()
+
 	start := time.Now()
-	downloaded, total, err := downloadFileWithClient(a.reqCtx(), newHTTPSClient(30*time.Minute), rawURL, destPath, expectedSha256, func(dl, tot int64) {
-		a.emitProgress(modID, dl, tot, start, false)
+	downloaded, total, err := downloadFileWithClient(ctx, newHTTPSClient(30*time.Minute), rawURL, destPath, expectedSha256, func(dl, tot int64) {
+		if ctx.Err() == nil {
+			a.emitProgress(modID, dl, tot, start, false)
+		}
 	})
 	if err != nil {
+		if errors.Is(err, context.Canceled) || ctx.Err() != nil {
+			return "", fmt.Errorf("DOWNLOAD_CANCELED: %w", context.Canceled)
+		}
 		return "", err
 	}
 
 	// Final 100% event.
 	a.emitProgress(modID, downloaded, total, start, true)
 	return destPath, nil
+}
+
+// CancelDownload aborts an active Download for modID, if one is running.
+func (a *App) CancelDownload(modID string) {
+	a.downloadMu.Lock()
+	cancel := a.downloadCancels[modID]
+	a.downloadMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// OpenFolder opens an existing local directory in the system file explorer.
+func (a *App) OpenFolder(path string) error {
+	trimmed := strings.TrimSpace(path)
+	if trimmed == "" {
+		return fmt.Errorf("folder path is empty")
+	}
+	cleanPath := filepath.Clean(trimmed)
+	info, err := os.Stat(cleanPath)
+	if err != nil {
+		return fmt.Errorf("folder does not exist: %w", err)
+	}
+	if !info.IsDir() {
+		return fmt.Errorf("path is not a directory")
+	}
+	if abs, err := filepath.Abs(cleanPath); err == nil {
+		cleanPath = abs
+	}
+	return openFolderPlatform(cleanPath)
 }
 
 // prismDir returns the PrismLauncher data directory inside %APPDATA%.

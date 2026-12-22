@@ -6,6 +6,8 @@ export function ApplyAppUpdate(arg1:string,arg2:string):Promise<void>;
 
 export function ApplySteamPatch(arg1:string):Promise<void>;
 
+export function CancelDownload(arg1:string):Promise<void>;
+
 export function CheckForUpdate():Promise<main.UpdateInfo>;
 
 export function ChooseFolder():Promise<string>;
@@ -31,6 +33,8 @@ export function InstanceExists(arg1:string,arg2:string):Promise<boolean>;
 export function IsPrismLauncherInstalled():Promise<boolean>;
 
 export function IsSteamRunning():Promise<boolean>;
+
+export function OpenFolder(arg1:string):Promise<void>;
 
 export function PatchPrismAccount(arg1:string):Promise<void>;
 
