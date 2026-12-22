@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { AlertCircle, Folder, FolderOpen, Check, Sparkles } from "lucide-react";
+import {
+  AlertCircle,
+  Folder,
+  FolderOpen,
+  Check,
+  Sparkles,
+  Loader2,
+} from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import { Badge } from "@/components/ui/badge";
+import { EmptyState } from "@/components/EmptyState";
 import { ChooseFolder, VerifyGameFile } from "../../wailsjs/go/main/App";
 
 export function SettingsPanel({
@@ -77,12 +86,18 @@ export function SettingsPanel({
     }
   }
 
+  if (games.length === 0) {
+    return (
+      <EmptyState
+        icon={<Folder className="size-8" />}
+        title="No games loaded yet"
+        description="Once the catalog loads, you can configure install folders here."
+      />
+    );
+  }
+
   return (
     <div className="space-y-3 max-w-2xl">
-      <p className="text-sm text-muted-foreground mb-4">
-        Choose where downloads install for each game.
-      </p>
-
       {games.map((game) => {
         const path = folders[game];
         const def = defaults[game];
@@ -90,6 +105,7 @@ export function SettingsPanel({
         const isDefault = Boolean(path) && path === def;
         const reqFile = requiredFiles[game];
         const status = reqFile ? fileStatus[game] : "ok";
+        const isChecking = Boolean(path && reqFile && status === "checking");
         const isMissing = Boolean(path && reqFile && status === "missing");
         const isVerified = Boolean(path && (!reqFile || status === "ok"));
         return (
@@ -103,28 +119,47 @@ export function SettingsPanel({
                 <h3 className="font-medium">{game}</h3>
                 {path ? (
                   <>
-                    <p className="text-xs text-muted-foreground truncate flex items-center gap-1 mt-0.5">
+                    <div className="flex items-center gap-1.5 mt-0.5 min-w-0">
                       {isVerified && (
-                        <Check className="size-3.5 text-brand shrink-0" />
+                        <Check className="size-3.5 text-success shrink-0" />
                       )}
-                      {path}
+                      <span
+                        title={path}
+                        className="text-xs text-muted-foreground truncate select-text cursor-text"
+                      >
+                        {path}
+                      </span>
                       {isDefault && (
-                        <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide font-mono">
-                          default
-                        </span>
+                        <Badge tone="muted" className="shrink-0">
+                          Default
+                        </Badge>
                       )}
-                    </p>
-                    {isMissing && reqFile && (
-                      <p className="text-xs text-amber-400/90 flex items-center gap-1 mt-1">
-                        <AlertCircle className="size-3.5 shrink-0" />
-                        {reqFile} not found in this folder
+                    </div>
+                    {isChecking && (
+                      <p
+                        role="status"
+                        aria-live="polite"
+                        className="text-xs text-muted-foreground flex items-center gap-1.5 mt-1"
+                      >
+                        <Loader2 className="size-3.5 animate-spin shrink-0" />
+                        Checking folder…
                       </p>
+                    )}
+                    {isMissing && reqFile && (
+                      <div role="alert" className="mt-1 space-y-0.5 text-xs">
+                        <p className="text-warning flex items-center gap-1">
+                          <AlertCircle className="size-3.5 shrink-0" />
+                          {reqFile} not found in this folder
+                        </p>
+                        <p className="text-muted-foreground">
+                          In Steam, right-click {game} → Manage → Browse local
+                          files.
+                        </p>
+                      </div>
                     )}
                   </>
                 ) : (
-                  <p className="text-xs text-amber-400/80 mt-0.5">
-                    No folder set
-                  </p>
+                  <p className="text-xs text-warning mt-0.5">No folder set</p>
                 )}
               </div>
 
@@ -136,12 +171,12 @@ export function SettingsPanel({
                     onClick={() => onSetFolder(game, def)}
                     title={`Use default: ${def}`}
                   >
-                    <Sparkles className="size-4 mr-1" />
+                    <Sparkles className="size-4" />
                     Default
                   </Button>
                 )}
                 <Button variant="outline" size="sm" onClick={() => pick(game)}>
-                  <FolderOpen className="size-4 mr-1" />
+                  <FolderOpen className="size-4" />
                   {path ? "Change" : "Set folder"}
                 </Button>
               </div>

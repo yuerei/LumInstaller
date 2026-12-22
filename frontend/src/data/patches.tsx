@@ -1,5 +1,5 @@
 import { lazy, type ComponentType, type ReactNode } from "react";
-import { Blocks, Gamepad2 } from "lucide-react";
+import { Blocks, ShieldCheck } from "lucide-react";
 import type { SteamPatchState } from "@/hooks/useSteamPatch";
 
 // Patch pages are lazy-loaded: they're behind the Patch tab and pull in the
@@ -35,15 +35,16 @@ export const patches: PatchDef[] = [
   {
     id: "minecraft",
     title: "Minecraft",
-    description: "Install a launcher and patch an offline account.",
+    description: "Install PrismLauncher and set up your offline nickname.",
     icon: <Blocks className="size-6" />,
     page: MinecraftPatch,
   },
   {
     id: "steam",
     title: "Steam",
-    description: "Patches family limitation.",
-    icon: <Gamepad2 className="size-6" />,
+    description:
+      "Unlocks Steam Family Sharing limits so friends can play shared games together.",
+    icon: <ShieldCheck className="size-6" />,
     page: SteamPatch,
   },
 ];

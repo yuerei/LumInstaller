@@ -22,7 +22,7 @@ export function PatchView({
         <button
           type="button"
           onClick={onBack}
-          className="mb-5 flex items-center gap-1 text-sm text-muted-foreground transition-colors hover:text-foreground"
+          className="mb-5 flex items-center gap-1 rounded-md text-sm text-muted-foreground transition-colors outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-brand"
         >
           <ChevronLeft className="size-4" />
           Back to patches
@@ -42,7 +42,7 @@ export function PatchView({
   }
 
   return (
-    <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
       {patches.map((patch) => (
         <NavCard
           key={patch.id}

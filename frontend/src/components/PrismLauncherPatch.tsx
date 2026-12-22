@@ -26,6 +26,7 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog";
+import { formatUserError } from "@/lib/errors";
 import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
 import {
   IsPrismLauncherInstalled,
@@ -34,6 +35,8 @@ import {
 
 const PRISM_URL =
   "https://github.com/PrismLauncher/PrismLauncher/releases/download/9.3/PrismLauncher-Windows-MSVC-Setup-9.3.exe";
+
+const USERNAME_RE = /^[A-Za-z0-9_]{3,16}$/;
 
 type PatchStatus = "idle" | "patching" | "done" | "error";
 
@@ -71,14 +74,17 @@ export function PrismLauncherPatch() {
     };
   }, []);
 
+  const trimmedUsername = username.trim();
+  const isValidUsername = USERNAME_RE.test(trimmedUsername);
+  const showInvalidHint = trimmedUsername.length > 0 && !isValidUsername;
+
   async function patch() {
-    const name = username.trim();
-    if (!name || patchingRef.current) return;
+    if (!isValidUsername || patchingRef.current) return;
     patchingRef.current = true;
     setStatus("patching");
     setError(null);
     try {
-      await PatchPrismAccount(name);
+      await PatchPrismAccount(trimmedUsername);
       setStatus("done");
     } catch (e) {
       console.error("patch failed", e);
@@ -91,6 +97,8 @@ export function PrismLauncherPatch() {
 
   const patching = status === "patching";
   const done = status === "done";
+  const formattedError =
+    status === "error" ? formatUserError(error ?? "Patch failed") : null;
 
   return (
     <div className="space-y-4">
@@ -112,19 +120,19 @@ export function PrismLauncherPatch() {
         <CardContent className="space-y-4">
           {/* Install status */}
           <div className="flex items-center justify-between gap-3">
-            <div className="text-sm">
+            <div role="status" aria-live="polite" className="text-sm">
               {installed === null ? (
                 <span className="flex items-center gap-1.5 text-muted-foreground">
                   <Loader2 className="size-3.5 animate-spin" />
                   Checking installation…
                 </span>
               ) : installed ? (
-                <span className="flex items-center gap-1.5 text-brand">
+                <span className="flex items-center gap-1.5 text-success">
                   <Check className="size-3.5" />
                   Installed
                 </span>
               ) : (
-                <span className="flex items-center gap-1.5 text-amber-400/90">
+                <span className="flex items-center gap-1.5 text-warning">
                   <AlertCircle className="size-3.5" />
                   Not installed
                 </span>
@@ -138,18 +146,31 @@ export function PrismLauncherPatch() {
                 onClick={checkInstalled}
                 disabled={patching}
                 title="Re-check installation"
+                aria-label="Re-check PrismLauncher installation"
               >
                 <RefreshCw className="size-4" />
               </Button>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => BrowserOpenURL(PRISM_URL)}
-              >
-                <DownloadIcon className="size-4 mr-1" />
-                Install PrismLauncher
-                <ExternalLink className="size-3.5 ml-1 opacity-70" />
-              </Button>
+              {installed ? (
+                <Button
+                  variant="ghost"
+                  size="sm"
+                  onClick={() => BrowserOpenURL(PRISM_URL)}
+                >
+                  <DownloadIcon className="size-4" />
+                  Download installer
+                  <ExternalLink className="size-3.5 opacity-70" />
+                </Button>
+              ) : (
+                <Button
+                  variant={installed === false ? "brand" : "outline"}
+                  size={installed === false ? "default" : "sm"}
+                  onClick={() => BrowserOpenURL(PRISM_URL)}
+                >
+                  <DownloadIcon className="size-4" />
+                  Install PrismLauncher
+                  <ExternalLink className="size-3.5 opacity-70" />
+                </Button>
+              )}
             </div>
           </div>
 
@@ -167,72 +188,120 @@ export function PrismLauncherPatch() {
           <CardHeader>
             <CardTitle className="text-base">Patch offline account</CardTitle>
             <CardDescription>
-              Writes an offline account with your nickname to
-              <code className="mx-1 rounded bg-muted px-1 py-0.5 text-xs">
-                %appdata%\PrismLauncher\accounts.json
-              </code>
-              .
+              Saves your offline Minecraft nickname to PrismLauncher.
             </CardDescription>
+            <p className="text-xs text-muted-foreground">
+              Updates{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                accounts.json
+              </code>{" "}
+              automatically and backs it up to{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-xs">
+                accounts.json.bak
+              </code>{" "}
+              first.
+            </p>
           </CardHeader>
 
-          <CardContent className="space-y-3">
-            <div className="space-y-1.5">
-              <label
-                htmlFor="prism-username"
-                className="text-xs font-medium text-muted-foreground"
-              >
-                Username
-              </label>
-              <input
-                id="prism-username"
-                type="text"
-                value={username}
-                disabled={patching}
-                onChange={(e) => {
-                  if (patching) return;
-                  setUsername(e.target.value);
-                  if (status !== "idle") setStatus("idle");
-                }}
-                placeholder="YOUR-NICKNAME"
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-brand focus-visible:ring-3 focus-visible:ring-brand/30 disabled:opacity-50"
-              />
-            </div>
-
-            {status === "error" && (
-              <p className="flex items-center gap-1.5 text-xs text-red-400">
-                <AlertCircle className="size-3.5" />
-                {error ?? "Patch failed"}
-              </p>
-            )}
-
-            {done && (
-              <p className="flex items-center gap-1.5 text-xs text-brand">
-                <Check className="size-3.5" />
-                accounts.json patched successfully.
-              </p>
-            )}
-
-            <Button
-              className="w-full"
-              size="sm"
-              disabled={patching || username.trim() === ""}
-              variant={done ? "outline" : "brand"}
-              onClick={() => setConfirmOpen(true)}
+          <CardContent>
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                if (!patching && isValidUsername) setConfirmOpen(true);
+              }}
+              className="space-y-3"
             >
-              {patching ? (
-                <>
-                  <Loader2 className="size-4 mr-1 animate-spin" /> Patching…
-                </>
-              ) : done ? (
-                <>
-                  <Check className="size-4 mr-1 text-brand" /> Patched
-                </>
-              ) : (
-                <>
-                  <Wrench className="size-4 mr-1" /> Patch
-                </>
+              <div className="space-y-1.5">
+                <label
+                  htmlFor="prism-username"
+                  className="text-xs font-medium text-muted-foreground"
+                >
+                  Username
+                </label>
+                <input
+                  id="prism-username"
+                  type="text"
+                  value={username}
+                  disabled={patching}
+                  aria-invalid={showInvalidHint || undefined}
+                  aria-describedby={
+                    showInvalidHint ? "prism-username-hint" : undefined
+                  }
+                  onChange={(e) => {
+                    if (patching) return;
+                    setUsername(e.target.value);
+                    if (status !== "idle") setStatus("idle");
+                  }}
+                  placeholder="e.g. Alex"
+                  className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-brand focus-visible:ring-3 focus-visible:ring-brand/30 aria-invalid:border-destructive disabled:opacity-50"
+                />
+                {showInvalidHint && (
+                  <p id="prism-username-hint" className="text-xs text-warning">
+                    Use 3–16 characters: letters, numbers, and underscores only.
+                  </p>
+                )}
+              </div>
+
+              {formattedError && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive select-text cursor-text"
+                >
+                  <div className="flex items-start gap-1.5">
+                    <AlertCircle className="size-3.5 shrink-0 mt-0.5" />
+                    <div className="min-w-0 space-y-1">
+                      <p>{formattedError.summary}</p>
+                      {formattedError.detail && (
+                        <details className="text-muted-foreground">
+                          <summary className="cursor-pointer select-none hover:text-foreground">
+                            Technical details
+                          </summary>
+                          <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[11px] select-text cursor-text">
+                            {formattedError.detail}
+                          </pre>
+                        </details>
+                      )}
+                    </div>
+                  </div>
+                </div>
               )}
-            </Button>
+
+              {done && (
+                <p
+                  role="status"
+                  aria-live="polite"
+                  className="flex items-center gap-1.5 text-xs text-success"
+                >
+                  <Check className="size-3.5 shrink-0" />
+                  Nickname saved! Open PrismLauncher to play.
+                </p>
+              )}
+
+              <Button
+                type="submit"
+                className="w-full"
+                size="default"
+                disabled={patching || !isValidUsername}
+                variant={done ? "outline" : "brand"}
+              >
+                {patching ? (
+                  <>
+                    <Loader2 className="size-4 animate-spin" />
+                    Patching…
+                  </>
+                ) : done ? (
+                  <>
+                    <Check className="size-4 text-success" />
+                    Patched
+                  </>
+                ) : (
+                  <>
+                    <Wrench className="size-4" />
+                    Patch
+                  </>
+                )}
+              </Button>
+            </form>
           </CardContent>
         </Card>
       )}
@@ -248,7 +317,7 @@ export function PrismLauncherPatch() {
               </code>{" "}
               for{" "}
               <span className="font-medium text-foreground">
-                {username.trim()}
+                {trimmedUsername}
               </span>
               . Any existing file will be backed up to{" "}
               <code className="rounded bg-muted px-1 py-0.5 text-xs text-foreground">

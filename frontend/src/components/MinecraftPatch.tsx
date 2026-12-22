@@ -29,16 +29,35 @@ const launchers: { id: Launcher; label: string }[] = [
 export function MinecraftPatch() {
   const [launcher, setLauncher] = useState<Launcher>("prism");
 
+  function onTabKeyDown(e: React.KeyboardEvent<HTMLButtonElement>, idx: number) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    e.preventDefault();
+    const next =
+      launchers[(idx + (e.key === "ArrowRight" ? 1 : -1) + launchers.length) % launchers.length];
+    setLauncher(next.id);
+    document.getElementById(`launcher-tab-${next.id}`)?.focus();
+  }
+
   return (
     <div className="max-w-2xl space-y-5">
       {/* Launcher selector */}
-      <div className="inline-flex rounded-lg border border-border bg-card p-1">
-        {launchers.map((l) => (
+      <div
+        role="tablist"
+        aria-label="Minecraft launcher"
+        className="inline-flex rounded-lg border border-border bg-card p-1"
+      >
+        {launchers.map((l, idx) => (
           <button
             key={l.id}
+            id={`launcher-tab-${l.id}`}
             type="button"
+            role="tab"
+            aria-selected={launcher === l.id}
+            aria-controls={`launcher-panel-${l.id}`}
+            tabIndex={launcher === l.id ? 0 : -1}
             onClick={() => setLauncher(l.id)}
-            className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors ${
+            onKeyDown={(e) => onTabKeyDown(e, idx)}
+            className={`rounded-md px-3 py-1.5 text-sm font-medium transition-colors outline-none focus-visible:ring-2 focus-visible:ring-brand ${
               launcher === l.id
                 ? "bg-brand/15 text-brand"
                 : "text-muted-foreground hover:text-foreground"
@@ -49,37 +68,44 @@ export function MinecraftPatch() {
         ))}
       </div>
 
-      {launcher === "prism" ? (
-        <PrismLauncherPatch />
-      ) : (
-        <Card>
-          <CardHeader>
-            <div className="flex items-start gap-3">
-              <div className="flex items-center justify-center size-10 rounded-lg bg-brand/15 text-brand shrink-0">
-                <Palette className="size-5" />
+      <div
+        id={`launcher-panel-${launcher}`}
+        role="tabpanel"
+        aria-labelledby={`launcher-tab-${launcher}`}
+      >
+        {launcher === "prism" ? (
+          <PrismLauncherPatch />
+        ) : (
+          <Card>
+            <CardHeader>
+              <div className="flex items-start gap-3">
+                <div className="flex items-center justify-center size-10 rounded-lg bg-brand/15 text-brand shrink-0">
+                  <Palette className="size-5" />
+                </div>
+                <div className="flex-1 min-w-0">
+                  <CardTitle className="text-base">Ely PrismLauncher</CardTitle>
+                  <CardDescription>
+                    Alternative launcher with custom skins — requires an Ely.by
+                    account.
+                  </CardDescription>
+                </div>
               </div>
-              <div className="flex-1 min-w-0">
-                <CardTitle className="text-base">Ely PrismLauncher</CardTitle>
-                <CardDescription>
-                  Customizable skin but need to Sign In.
-                </CardDescription>
-              </div>
-            </div>
-          </CardHeader>
+            </CardHeader>
 
-          <CardContent>
-            <Button
-              variant="brand"
-              size="sm"
-              onClick={() => BrowserOpenURL(ELY_PRISM_URL)}
-            >
-              <DownloadIcon className="size-4 mr-1" />
-              Download Ely PrismLauncher
-              <ExternalLink className="size-3.5 ml-1 opacity-70" />
-            </Button>
-          </CardContent>
-        </Card>
-      )}
+            <CardContent>
+              <Button
+                variant="brand"
+                size="default"
+                onClick={() => BrowserOpenURL(ELY_PRISM_URL)}
+              >
+                <DownloadIcon className="size-4" />
+                Download Ely PrismLauncher
+                <ExternalLink className="size-3.5 opacity-70" />
+              </Button>
+            </CardContent>
+          </Card>
+        )}
+      </div>
     </div>
   );
 }

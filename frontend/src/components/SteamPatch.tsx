@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import {
-  Gamepad2,
+  ShieldCheck,
   Check,
   Loader2,
   AlertCircle,
@@ -9,13 +9,7 @@ import {
   TriangleAlert,
   ShieldAlert,
 } from "lucide-react";
-import {
-  Card,
-  CardContent,
-  CardHeader,
-  CardTitle,
-  CardDescription,
-} from "@/components/ui/card";
+import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import {
   AlertDialog,
@@ -27,13 +21,18 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog";
-import type { SteamPatchState } from "@/hooks/useSteamPatch";
+import { formatUserError } from "@/lib/errors";
+import {
+  canApplySteamPatch,
+  type SteamPatchState,
+} from "@/hooks/useSteamPatch";
 
 export function SteamPatch({ steam }: { steam: SteamPatchState }) {
   const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 
   const {
     steamPath,
+    folderStatus,
     running,
     status,
     message,
@@ -49,6 +48,8 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
 
   const working = status === "working";
   const done = status === "done";
+  const canApply = canApplySteamPatch(status, running, steamPath, folderStatus);
+  const formattedError = error ? formatUserError(error) : null;
 
   useEffect(() => {
     refresh();
@@ -57,28 +58,24 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
   return (
     <div className="max-w-2xl space-y-4">
       <Card>
-        <CardHeader>
-          <div className="flex items-start gap-3">
-            <div className="flex items-center justify-center size-10 rounded-lg bg-brand/15 text-brand shrink-0">
-              <Gamepad2 className="size-5" />
-            </div>
-            <div className="flex-1 min-w-0">
-              <CardTitle className="text-base">Steam</CardTitle>
-              <CardDescription>Patches family limitation.</CardDescription>
-            </div>
-          </div>
-        </CardHeader>
-
         <CardContent className="space-y-4">
           {/* Steam folder */}
           <div className="space-y-1.5">
-            <label className="text-xs font-medium text-muted-foreground">
+            <label
+              htmlFor="steam-folder"
+              className="text-xs font-medium text-muted-foreground"
+            >
               Steam folder
             </label>
             <div className="flex items-center gap-2">
-              <code className="flex-1 min-w-0 truncate rounded-lg border border-border bg-background px-3 py-2 text-xs">
-                {steamPath || "Detecting…"}
-              </code>
+              <input
+                id="steam-folder"
+                type="text"
+                readOnly
+                title={steamPath || undefined}
+                value={steamPath || "Detecting…"}
+                className="flex-1 min-w-0 truncate rounded-lg border border-border bg-background px-3 py-2 font-mono text-xs outline-none focus-visible:border-ring focus-visible:ring-3 focus-visible:ring-ring/50"
+              />
               <Button
                 variant="outline"
                 size="sm"
@@ -86,20 +83,58 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
                 disabled={working}
                 className="shrink-0"
               >
-                <FolderOpen className="size-4 mr-1" />
+                <FolderOpen className="size-4" />
                 Change
               </Button>
             </div>
+
+            {folderStatus === "checking" && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <Loader2 className="size-3.5 animate-spin shrink-0" />
+                Checking Steam folder…
+              </p>
+            )}
+            {folderStatus === "ok" && (
+              <p
+                role="status"
+                aria-live="polite"
+                className="flex items-center gap-1.5 text-xs text-muted-foreground"
+              >
+                <Check className="size-3.5 text-success shrink-0" />
+                Found steam.exe in this folder.
+              </p>
+            )}
+            {folderStatus === "missing" && (
+              <p
+                role="alert"
+                className="flex items-start gap-1.5 text-xs text-warning"
+              >
+                <AlertCircle className="size-3.5 shrink-0 mt-0.5" />
+                steam.exe not found in this folder. Pick your main Steam install
+                folder (usually C:\Program Files (x86)\Steam).
+              </p>
+            )}
           </div>
 
           {/* Steam-running status */}
           {running === null ? (
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
+            <p
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
               <Loader2 className="size-3.5 animate-spin" />
               Checking Steam status…
             </p>
           ) : running ? (
-            <div className="flex items-start gap-2 rounded-lg border border-amber-400/30 bg-amber-400/10 px-3 py-2 text-xs text-amber-300">
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-warning/30 bg-warning/15 px-3 py-2 text-xs text-warning"
+            >
               <TriangleAlert className="size-4 shrink-0 mt-0.5" />
               <div className="flex-1">
                 Steam is currently running. Close it completely before patching.
@@ -112,7 +147,7 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
                   disabled={closing || working}
                 >
                   {closing ? (
-                    <Loader2 className="size-3.5 mr-1 animate-spin" />
+                    <Loader2 className="size-3.5 animate-spin" />
                   ) : null}
                   Close Steam for me
                 </Button>
@@ -122,70 +157,107 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
                   onClick={refresh}
                   disabled={working || closing}
                   title="Re-check"
+                  aria-label="Re-check Steam status"
                 >
                   <RefreshCw className="size-3.5" />
                 </Button>
               </div>
             </div>
           ) : (
-            <p className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Check className="size-3.5 text-brand" />
+            <p
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-1.5 text-xs text-muted-foreground"
+            >
+              <Check className="size-3.5 text-success" />
               Steam is not running.
             </p>
           )}
 
           {working && (
-            <p className="flex items-center gap-1.5 text-xs text-brand">
+            <p
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-1.5 text-xs text-brand"
+            >
               <Loader2 className="size-3.5 animate-spin" />
               {message || "Working…"}
             </p>
           )}
 
           {done && (
-            <p className="flex items-center gap-1.5 text-xs text-brand">
-              <Check className="size-3.5" />
-              {message || "Steam patch applied."}
+            <p
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-1.5 text-xs text-success"
+            >
+              <Check className="size-3.5 shrink-0" />
+              {message || "All set — you can reopen Steam now."}
             </p>
           )}
 
-          {error && (
-            <div className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 space-y-2">
-              <p className="flex items-start gap-1.5 text-xs text-red-400">
+          {formattedError && (
+            <div
+              role="alert"
+              className="rounded-lg border border-destructive/30 bg-destructive/10 px-3 py-2.5 space-y-2"
+            >
+              <div className="flex items-start gap-1.5 text-xs text-destructive select-text cursor-text">
                 <AlertCircle className="size-3.5 shrink-0 mt-0.5" />
-                {error}
-              </p>
+                <div className="min-w-0 space-y-1">
+                  <p>{formattedError.summary}</p>
+                  {formattedError.detail && (
+                    <details className="text-muted-foreground">
+                      <summary className="cursor-pointer select-none hover:text-foreground">
+                        Technical details
+                      </summary>
+                      <pre className="mt-1 whitespace-pre-wrap break-all font-mono text-[11px] select-text cursor-text">
+                        {formattedError.detail}
+                      </pre>
+                    </details>
+                  )}
+                </div>
+              </div>
               {needsAdmin && (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  className="w-full"
-                  onClick={restartAsAdmin}
-                >
-                  <ShieldAlert className="size-4 mr-1" />
-                  Restart as administrator
-                </Button>
+                <div className="space-y-2 pt-1">
+                  <p className="text-xs text-muted-foreground">
+                    Windows will ask for administrator permission and restart
+                    LumInstaller.
+                  </p>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="w-full"
+                    onClick={restartAsAdmin}
+                  >
+                    <ShieldAlert className="size-4" />
+                    Restart as administrator
+                  </Button>
+                </div>
               )}
             </div>
           )}
 
           <Button
             className="w-full"
-            size="sm"
-            disabled={working || done || running !== false || !steamPath}
+            size="default"
+            disabled={!canApply}
             variant={done ? "outline" : "brand"}
             onClick={apply}
           >
             {working ? (
               <>
-                <Loader2 className="size-4 mr-1 animate-spin" /> Patching…
+                <Loader2 className="size-4 animate-spin" />
+                Patching…
               </>
             ) : done ? (
               <>
-                <Check className="size-4 mr-1 text-brand" /> Patched
+                <RefreshCw className="size-4" />
+                Re-apply patch
               </>
             ) : (
               <>
-                <Gamepad2 className="size-4 mr-1" /> Patch Steam
+                <ShieldCheck className="size-4" />
+                Patch Steam
               </>
             )}
           </Button>
@@ -206,6 +278,7 @@ export function SteamPatch({ steam }: { steam: SteamPatchState }) {
               Cancel
             </AlertDialogCancel>
             <AlertDialogAction
+              variant="destructive"
               onClick={() => {
                 setConfirmCloseOpen(false);
                 closeSteam();

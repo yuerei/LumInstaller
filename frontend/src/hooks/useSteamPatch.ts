@@ -7,9 +7,11 @@ import {
   ChooseFolder,
   CloseSteam,
   RelaunchAsAdmin,
+  VerifyGameFile,
 } from "../../wailsjs/go/main/App";
 
 export type SteamPatchStatus = "idle" | "working" | "done" | "error";
+export type SteamFolderStatus = "idle" | "checking" | "ok" | "missing";
 
 interface SteamProgressEvent {
   done: boolean;
@@ -25,8 +27,23 @@ export function shouldApplySteamRefresh(
   return reqId === currentReqId && !working && !closing;
 }
 
+export function canApplySteamPatch(
+  status: SteamPatchStatus,
+  running: boolean | null,
+  steamPath: string,
+  folderStatus: SteamFolderStatus,
+): boolean {
+  return (
+    status !== "working" &&
+    running === false &&
+    Boolean(steamPath) &&
+    folderStatus === "ok"
+  );
+}
+
 export function useSteamPatch() {
   const [steamPath, setSteamPath] = useState("");
+  const [folderStatus, setFolderStatus] = useState<SteamFolderStatus>("idle");
   const [running, setRunning] = useState<boolean | null>(null);
   const [status, setStatus] = useState<SteamPatchStatus>("idle");
   const [message, setMessage] = useState("");
@@ -44,6 +61,25 @@ export function useSteamPatch() {
     });
     return () => off();
   }, []);
+
+  useEffect(() => {
+    if (!steamPath) {
+      setFolderStatus("idle");
+      return;
+    }
+    let cancelled = false;
+    setFolderStatus("checking");
+    VerifyGameFile(steamPath, "steam.exe")
+      .then(() => {
+        if (!cancelled) setFolderStatus("ok");
+      })
+      .catch(() => {
+        if (!cancelled) setFolderStatus("missing");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [steamPath]);
 
   const refresh = useCallback(async () => {
     if (workingRef.current || closingRef.current) return;
@@ -86,7 +122,7 @@ export function useSteamPatch() {
   }, []);
 
   const apply = useCallback(async () => {
-    if (workingRef.current || !steamPath) return;
+    if (workingRef.current || !steamPath || folderStatus !== "ok") return;
     refreshIdRef.current++;
     workingRef.current = true;
     setStatus("working");
@@ -95,7 +131,7 @@ export function useSteamPatch() {
     setMessage("Starting…");
     try {
       await ApplySteamPatch(steamPath);
-      setMessage("Steam patch applied.");
+      setMessage("All set — you can reopen Steam now.");
       setStatus("done");
     } catch (e) {
       const msg = String(e instanceof Error ? e.message : e);
@@ -114,7 +150,7 @@ export function useSteamPatch() {
         /* ignore */
       }
     }
-  }, [steamPath]);
+  }, [steamPath, folderStatus]);
 
   const closeSteam = useCallback(async () => {
     if (closingRef.current || workingRef.current) return;
@@ -144,6 +180,7 @@ export function useSteamPatch() {
 
   return {
     steamPath,
+    folderStatus,
     running,
     status,
     message,
