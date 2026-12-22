@@ -48,8 +48,4 @@ function ProgressIndicator({
   )
 }
 
-export {
-  Progress,
-  ProgressTrack,
-  ProgressIndicator,
-}
+export { Progress }

@@ -6,7 +6,7 @@ import (
 	"testing"
 )
 
-func TestInstalledStore_RecordGetRemove(t *testing.T) {
+func TestInstalledStore_RecordAndGet(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 
@@ -40,20 +40,6 @@ func TestInstalledStore_RecordGetRemove(t *testing.T) {
 	mods, _ = app.GetInstalledMods()
 	if len(mods) != 1 || mods[0].Version != "2.9.4" {
 		t.Fatalf("expected single updated record, got: %+v", mods)
-	}
-
-	// Remove.
-	if err := app.RemoveInstalled("rlcraft"); err != nil {
-		t.Fatalf("RemoveInstalled: %v", err)
-	}
-	mods, _ = app.GetInstalledMods()
-	if len(mods) != 0 {
-		t.Fatalf("expected 0 after remove, got %d", len(mods))
-	}
-
-	// Removing a missing id is a no-op (no error).
-	if err := app.RemoveInstalled("nope"); err != nil {
-		t.Errorf("RemoveInstalled(missing): %v", err)
 	}
 }
 

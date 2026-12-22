@@ -30,8 +30,8 @@ export function DetectSteamPath() {
   return window['go']['main']['App']['DetectSteamPath']();
 }
 
-export function Download(arg1, arg2, arg3, arg4) {
-  return window['go']['main']['App']['Download'](arg1, arg2, arg3, arg4);
+export function Download(arg1, arg2, arg3, arg4, arg5) {
+  return window['go']['main']['App']['Download'](arg1, arg2, arg3, arg4, arg5);
 }
 
 export function FetchCatalog() {
@@ -76,10 +76,6 @@ export function RecordInstalledMod(arg1, arg2, arg3, arg4, arg5, arg6, arg7, arg
 
 export function RelaunchAsAdmin() {
   return window['go']['main']['App']['RelaunchAsAdmin']();
-}
-
-export function RemoveInstalled(arg1) {
-  return window['go']['main']['App']['RemoveInstalled'](arg1);
 }
 
 export function VerifyGameFile(arg1, arg2) {

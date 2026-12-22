@@ -211,3 +211,119 @@ func TestBuildSwapScript_UsesEnvVarsAndSafePowerShell(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateUpdateURL_RestrictsGitHubRepoPath(t *testing.T) {
+	if err := validateUpdateURL("https://github.com/yuerei/LumInstaller/releases/download/v2.4.0/LumInstaller.exe"); err != nil {
+		t.Errorf("official release URL should pass: %v", err)
+	}
+	for _, bad := range []string{
+		"https://github.com/attacker/evil/releases/download/v1.0.0/LumInstaller.exe",
+		"https://github.com/yuerei/LumInstaller/releases/download/../../attacker/evil/x.exe",
+	} {
+		if err := validateUpdateURL(bad); err == nil {
+			t.Errorf("expected %q to be rejected", bad)
+		}
+	}
+}
+
+func TestApplyAppUpdate_RejectsUntrustedRedirectHost(t *testing.T) {
+	prevGOOS := currentGOOS
+	currentGOOS = "windows"
+	t.Cleanup(func() { currentGOOS = prevGOOS })
+
+	// untrustedSrv is NOT added to allowedUpdateHosts.
+	untrustedSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("evil-binary"))
+	}))
+	defer untrustedSrv.Close()
+
+	// Point redirect from trusted loopback host to an untrusted HTTPS hostname.
+	tlsSrv := withTestTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "https://evil.example.com/LumInstaller.exe", http.StatusFound)
+	}))
+	allowTestUpdateHost(t, tlsSrv.URL)
+
+	app := &App{}
+	err := app.ApplyAppUpdate(tlsSrv.URL+"/app.exe", tlsSrv.URL+"/app.exe.sha256")
+	if err == nil || !strings.Contains(err.Error(), "untrusted update host") {
+		t.Fatalf("expected untrusted redirect host rejection, got: %v", err)
+	}
+}
+
+func TestApplyAppUpdate_ValidChecksumHandsOffAndGuardsConcurrency(t *testing.T) {
+	prevGOOS := currentGOOS
+	currentGOOS = "windows"
+	t.Cleanup(func() { currentGOOS = prevGOOS })
+
+	payload := []byte("valid-update-exe")
+	sum := sha256.Sum256(payload)
+	sumHex := hex.EncodeToString(sum[:])
+
+	var handedNewExe string
+	prevSwap := runSwapAndRelaunch
+	runSwapAndRelaunch = func(oldExe, newExe string) error {
+		handedNewExe = newExe
+		return nil
+	}
+	t.Cleanup(func() {
+		runSwapAndRelaunch = prevSwap
+		if handedNewExe != "" {
+			_ = os.Remove(handedNewExe)
+		}
+	})
+
+	tlsSrv := withTestTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/app.exe":
+			_, _ = w.Write(payload)
+		case "/app.exe.sha256":
+			_, _ = w.Write([]byte(sumHex + "  app.exe\n"))
+		}
+	}))
+	allowTestUpdateHost(t, tlsSrv.URL)
+
+	tmpDir := t.TempDir()
+	t.Setenv("TEMP", tmpDir)
+	t.Setenv("TMP", tmpDir)
+	t.Setenv("TMPDIR", tmpDir)
+
+	app := &App{}
+	// Concurrency guard rejects when appUpdating is already held.
+	app.appUpdating.Store(true)
+	if err := app.ApplyAppUpdate(tlsSrv.URL+"/app.exe", tlsSrv.URL+"/app.exe.sha256"); err == nil || !strings.Contains(err.Error(), "already in progress") {
+		t.Fatalf("expected concurrency rejection, got: %v", err)
+	}
+	app.appUpdating.Store(false)
+
+	if err := app.ApplyAppUpdate(tlsSrv.URL+"/app.exe", tlsSrv.URL+"/app.exe.sha256"); err != nil {
+		t.Fatalf("expected valid update to succeed, got: %v", err)
+	}
+	if handedNewExe == "" {
+		t.Fatalf("expected swapAndRelaunch to be called")
+	}
+	if _, err := os.Stat(handedNewExe); err != nil {
+		t.Errorf("expected newExe to remain on disk for swap script: %v", err)
+	}
+}
+
+func TestFetchExpectedSha_RejectsMalformedChecksums(t *testing.T) {
+	cases := []struct {
+		name string
+		body string
+	}{
+		{"empty", "   \n"},
+		{"short", "deadbeef  app.exe\n"},
+		{"non-hex", strings.Repeat("z", 64) + "  app.exe\n"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			tlsSrv := withTestTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			allowTestUpdateHost(t, tlsSrv.URL)
+			if _, err := fetchExpectedSha(nil, tlsSrv.URL+"/app.exe.sha256"); err == nil {
+				t.Errorf("expected error for malformed checksum (%s)", tc.name)
+			}
+		})
+	}
+}

@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -34,7 +36,7 @@ func TestDownload_RejectsHTTPSDowngradeRedirect(t *testing.T) {
 
 	dest := t.TempDir()
 	app := &App{}
-	_, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip")
+	_, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip", "")
 	if err == nil || !strings.Contains(err.Error(), "non-HTTPS") {
 		t.Fatalf("expected non-HTTPS redirect rejection, got: %v", err)
 	}
@@ -65,7 +67,7 @@ func TestDownload_RejectsInvalidFilenames(t *testing.T) {
 		"ctrl\nname.zip",
 	}
 	for _, name := range badNames {
-		if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, name); err == nil {
+		if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, name, ""); err == nil {
 			t.Errorf("Download(%q) should have been rejected", name)
 		}
 	}
@@ -86,7 +88,7 @@ func TestDownload_AtomicWritePreservesExistingOnStreamError(t *testing.T) {
 	}
 
 	app := &App{}
-	if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip"); err == nil {
+	if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip", ""); err == nil {
 		t.Fatalf("expected mid-stream read error")
 	}
 
@@ -116,7 +118,7 @@ func TestDownload_CreatesDestDirLazilyAndSetsUserAgent(t *testing.T) {
 
 	dest := filepath.Join(t.TempDir(), "nested", "mods")
 	app := &App{}
-	outPath, err := app.Download("mod1", tlsSrv.URL+"/pack.zip", dest, "")
+	outPath, err := app.Download("mod1", tlsSrv.URL+"/pack.zip", dest, "", "")
 	if err != nil {
 		t.Fatalf("Download: %v", err)
 	}
@@ -374,5 +376,128 @@ func TestPatchPrismAccount_BacksUpAndMergesExistingAccounts(t *testing.T) {
 	}
 	if len(parsed2.Accounts) != 3 {
 		t.Errorf("expected 3 accounts after in-place update, got %d", len(parsed2.Accounts))
+	}
+}
+
+func TestDownload_VerifiesExpectedSha256(t *testing.T) {
+	payload := []byte("verified-mod-payload")
+	sum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(sum[:])
+
+	tlsSrv := withTestTLSServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write(payload)
+	}))
+
+	dest := t.TempDir()
+	app := &App{}
+
+	// Matching SHA-256 succeeds.
+	outPath, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip", wantHex)
+	if err != nil {
+		t.Fatalf("Download with matching sha256 failed: %v", err)
+	}
+	if got, _ := os.ReadFile(outPath); string(got) != string(payload) {
+		t.Fatalf("downloaded payload mismatch")
+	}
+
+	// Mismatching SHA-256 fails and preserves existing file.
+	badHex := strings.Repeat("0", 64)
+	if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "mod.zip", badHex); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
+		t.Fatalf("expected checksum mismatch error, got: %v", err)
+	}
+	if got, _ := os.ReadFile(outPath); string(got) != string(payload) {
+		t.Errorf("existing file should be preserved on checksum mismatch")
+	}
+
+	// Invalid hex rejects before hitting network.
+	if _, err := app.Download("mod1", tlsSrv.URL+"/mod.zip", dest, "other.zip", "not-a-sha"); err == nil {
+		t.Errorf("expected invalid checksum error")
+	}
+}
+
+func TestPatchPrismAccount_FreshCorruptReadErrAndNoDuplicateID(t *testing.T) {
+	// 1. Fresh install (no accounts.json yet) creates valid JSON with MSA stub + Offline.
+	tmp1 := t.TempDir()
+	t.Setenv("APPDATA", tmp1)
+	prism1 := filepath.Join(tmp1, "PrismLauncher")
+	if err := os.MkdirAll(prism1, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prism1, "prismlauncher.cfg"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	app := &App{}
+	if err := app.PatchPrismAccount("FreshUser"); err != nil {
+		t.Fatalf("fresh PatchPrismAccount: %v", err)
+	}
+	var parsed1 struct {
+		Accounts []map[string]any `json:"accounts"`
+	}
+	raw1, _ := os.ReadFile(filepath.Join(prism1, "accounts.json"))
+	if err := json.Unmarshal(raw1, &parsed1); err != nil || len(parsed1.Accounts) != 2 {
+		t.Fatalf("expected 2 accounts (MSA stub + Offline), got %d err=%v", len(parsed1.Accounts), err)
+	}
+
+	// 2. Corrupt accounts.json is backed up and replaced with a fresh valid file.
+	if err := os.WriteFile(filepath.Join(prism1, "accounts.json"), []byte("{bad-json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.PatchPrismAccount("Recovered"); err != nil {
+		t.Fatalf("corrupt PatchPrismAccount: %v", err)
+	}
+	if bak, _ := os.ReadFile(filepath.Join(prism1, "accounts.json.bak")); string(bak) != "{bad-json" {
+		t.Errorf("expected corrupt accounts.json backed up, got %q", string(bak))
+	}
+
+	// 3. Existing accounts without MSA stub gets MSA stub added; matching username before prismOfflineProfileID does NOT duplicate prismOfflineProfileID.
+	multi := `{
+		"accounts": [
+			{"active": false, "profile": {"id": "user-custom-id", "name": "Alice"}, "type": "Offline"},
+			{"active": true, "profile": {"id": "` + prismOfflineProfileID + `", "name": "OldLum"}, "type": "Offline"}
+		],
+		"formatVersion": 3
+	}`
+	if err := os.WriteFile(filepath.Join(prism1, "accounts.json"), []byte(multi), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.PatchPrismAccount("Alice"); err != nil {
+		t.Fatalf("multi-offline PatchPrismAccount: %v", err)
+	}
+	raw3, _ := os.ReadFile(filepath.Join(prism1, "accounts.json"))
+	var parsed3 struct {
+		Accounts []map[string]any `json:"accounts"`
+	}
+	if err := json.Unmarshal(raw3, &parsed3); err != nil {
+		t.Fatal(err)
+	}
+	ourIDCount := 0
+	hasMSA := false
+	for _, a := range parsed3.Accounts {
+		if a["type"] == "MSA" {
+			hasMSA = true
+		}
+		if p, _ := a["profile"].(map[string]any); p != nil && p["id"] == prismOfflineProfileID {
+			ourIDCount++
+		}
+	}
+	if !hasMSA {
+		t.Errorf("expected MSA stub to be inserted")
+	}
+	if ourIDCount != 1 {
+		t.Errorf("expected exactly 1 prismOfflineProfileID entry, got %d", ourIDCount)
+	}
+
+	// 4. Non-ErrNotExist read error (e.g. accounts.json is a directory) returns error instead of wiping.
+	tmp2 := t.TempDir()
+	t.Setenv("APPDATA", tmp2)
+	prism2 := filepath.Join(tmp2, "PrismLauncher")
+	if err := os.MkdirAll(filepath.Join(prism2, "accounts.json"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(prism2, "prismlauncher.cfg"), []byte(""), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.PatchPrismAccount("Alice"); err == nil || !strings.Contains(err.Error(), "reading accounts.json") {
+		t.Fatalf("expected reading accounts.json error, got: %v", err)
 	}
 }

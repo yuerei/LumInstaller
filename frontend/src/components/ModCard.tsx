@@ -23,7 +23,7 @@ import { Stat } from "@/components/Stat";
 import { formatSpeed, formatEta, formatBytes } from "@/lib/format";
 import type { DownloadState } from "@/hooks/useDownloads";
 import {
-  isInstalledInFolder,
+  isSameFolder,
   type InstalledMod,
 } from "@/hooks/useInstalled";
 import {
@@ -32,6 +32,38 @@ import {
   isMinecraftPack,
   loaderLabel,
 } from "@/data/catalog";
+
+export function deriveModCardFlags(
+  mod: Mod,
+  state: DownloadState | undefined,
+  installed: InstalledMod | undefined,
+  folder: string | undefined,
+) {
+  const status = state?.status ?? "idle";
+  const downloading = status === "downloading";
+  const extracting = status === "extracting";
+  const folderSet = Boolean(folder);
+  const matchesFolder = !state?.folder || isSameFolder(state.folder, folder);
+  const sessionDone = status === "done" && matchesFolder;
+  const error = status === "error" && matchesFolder;
+  const busy = downloading || extracting;
+  const isInstalled = Boolean(installed) || sessionDone;
+  const updateAvailable =
+    Boolean(installed) &&
+    Boolean(mod.version) &&
+    installed!.version !== mod.version &&
+    !sessionDone;
+  return {
+    downloading,
+    extracting,
+    folderSet,
+    sessionDone,
+    error,
+    busy,
+    isInstalled,
+    updateAvailable,
+  };
+}
 
 export function ModCard({
   mod,
@@ -48,26 +80,18 @@ export function ModCard({
   missingRequires?: string[];
   onInstall: () => void;
 }) {
-  const status = state?.status ?? "idle";
-  const downloading = status === "downloading";
-  const extracting = status === "extracting";
-  const folderSet = Boolean(folder);
-  const sessionDone =
-    status === "done" &&
-    (!state?.folder || isInstalledInFolder(state.folder, folder));
-  const error = status === "error";
-  const busy = downloading || extracting;
+  const {
+    downloading,
+    extracting,
+    folderSet,
+    sessionDone,
+    error,
+    busy,
+    isInstalled,
+    updateAvailable,
+  } = deriveModCardFlags(mod, state, installed, folder);
   const isPack = isMinecraftPack(mod);
   const isExtractedZip = isExtractedZipMod(mod);
-
-  // Persisted install state scoped to the active game folder. An update is
-  // available when a record exists in this folder with a different version.
-  const isInstalled = Boolean(installed) || sessionDone;
-  const updateAvailable =
-    Boolean(installed) &&
-    Boolean(mod.version) &&
-    installed!.version !== mod.version &&
-    !sessionDone;
 
   return (
     <Card className="flex flex-col hover:ring-brand/40 transition-all">

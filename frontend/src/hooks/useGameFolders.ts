@@ -21,10 +21,38 @@ function readSavedFolders(): Record<string, string> {
   }
 }
 
+/**
+ * Resolves and caches a game's default folder using a shared in-flight promise
+ * map so concurrent callers (e.g. parent seeding and SettingsPanel) all receive
+ * the resolved default path. Failed lookups are evicted so retries work.
+ */
+export function resolveGameDefault(
+  cache: Map<string, Promise<string>>,
+  game: string,
+  fetchDefault: (game: string) => Promise<string>,
+  onResolved?: (game: string, def: string) => void,
+): Promise<string> {
+  const existing = cache.get(game);
+  if (existing) return existing;
+  const promise = fetchDefault(game)
+    .then((def) => {
+      const value = def || "";
+      onResolved?.(game, value);
+      return value;
+    })
+    .catch((e) => {
+      cache.delete(game);
+      console.error("default folder resolve failed", game, e);
+      return "";
+    });
+  cache.set(game, promise);
+  return promise;
+}
+
 export function useGameFolders(games: string[]) {
   const [folders, setFolders] = useState<Record<string, string>>(readSavedFolders);
   const [defaults, setDefaults] = useState<Record<string, string>>({});
-  const fetchedRef = useRef<Set<string>>(new Set());
+  const defaultPromisesRef = useRef<Map<string, Promise<string>>>(new Map());
 
   useEffect(() => {
     try {
@@ -34,19 +62,16 @@ export function useGameFolders(games: string[]) {
     }
   }, [folders]);
 
-  const resolveDefault = useCallback(async (game: string): Promise<string> => {
-    if (fetchedRef.current.has(game)) return "";
-    fetchedRef.current.add(game);
-    try {
-      const def = await DefaultGameFolder(game);
-      setDefaults((prev) => ({ ...prev, [game]: def || "" }));
-      return def || "";
-    } catch (e) {
-      fetchedRef.current.delete(game);
-      console.error("default folder resolve failed", game, e);
-      return "";
-    }
-  }, []);
+  const resolveDefault = useCallback(
+    (game: string): Promise<string> =>
+      resolveGameDefault(
+        defaultPromisesRef.current,
+        game,
+        DefaultGameFolder,
+        (g, def) => setDefaults((prev) => ({ ...prev, [g]: def })),
+      ),
+    [],
+  );
 
   // For any game without a saved folder, ask the backend for a sensible
   // default (e.g. Minecraft -> %APPDATA%\PrismLauncher\instances) and seed it.
@@ -71,7 +96,6 @@ export function useGameFolders(games: string[]) {
   const ensureDefaults = useCallback(
     async (targetGames: string[]) => {
       for (const game of targetGames) {
-        if (fetchedRef.current.has(game)) continue;
         await resolveDefault(game);
       }
     },

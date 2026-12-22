@@ -16,6 +16,15 @@ interface SteamProgressEvent {
   message: string;
 }
 
+export function shouldApplySteamRefresh(
+  reqId: number,
+  currentReqId: number,
+  working: boolean,
+  closing: boolean,
+): boolean {
+  return reqId === currentReqId && !working && !closing;
+}
+
 export function useSteamPatch() {
   const [steamPath, setSteamPath] = useState("");
   const [running, setRunning] = useState<boolean | null>(null);
@@ -37,14 +46,23 @@ export function useSteamPatch() {
   }, []);
 
   const refresh = useCallback(async () => {
-    if (workingRef.current) return;
+    if (workingRef.current || closingRef.current) return;
     const reqId = ++refreshIdRef.current;
     try {
       const [path, isRunning] = await Promise.all([
         DetectSteamPath(),
         IsSteamRunning(),
       ]);
-      if (reqId !== refreshIdRef.current) return;
+      if (
+        !shouldApplySteamRefresh(
+          reqId,
+          refreshIdRef.current,
+          workingRef.current,
+          closingRef.current,
+        )
+      ) {
+        return;
+      }
       setSteamPath((prev) => prev || path);
       setRunning(isRunning);
     } catch (e) {
@@ -69,6 +87,7 @@ export function useSteamPatch() {
 
   const apply = useCallback(async () => {
     if (workingRef.current || !steamPath) return;
+    refreshIdRef.current++;
     workingRef.current = true;
     setStatus("working");
     setError(null);
@@ -76,6 +95,7 @@ export function useSteamPatch() {
     setMessage("Starting…");
     try {
       await ApplySteamPatch(steamPath);
+      setMessage("Steam patch applied.");
       setStatus("done");
     } catch (e) {
       const msg = String(e instanceof Error ? e.message : e);
@@ -98,6 +118,7 @@ export function useSteamPatch() {
 
   const closeSteam = useCallback(async () => {
     if (closingRef.current || workingRef.current) return;
+    refreshIdRef.current++;
     closingRef.current = true;
     setClosing(true);
     setError(null);

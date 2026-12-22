@@ -453,8 +453,48 @@ describe("runModInstall", () => {
       "C:\\Games\\GTFO",
       "GTFO.exe",
     );
+    expect(deps.download).toHaveBeenCalledWith(
+      "bepinexpack-gtfo",
+      "https://example.com/bepinex.zip",
+      "C:\\Games\\GTFO",
+      "BepInEx-BepInExPack_GTFO-3.2.4.zip",
+      "",
+    );
     expect(calls).toEqual(["verify", "download", "extract"]);
     expect(state[verifiedMod.id].status).toBe("done");
+  });
+
+  it("passes mod.sha256 to download when present", async () => {
+    let state: Record<string, DownloadState> = {};
+    const hashedMod: Mod = {
+      ...plainMod,
+      sha256: "b".repeat(64),
+    };
+    const deps = {
+      inFlight: new Set<string>(),
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      download: vi.fn(async () => "C:\\Mods\\GTAV\\menu.zip"),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(),
+      recordInstalledMod: vi.fn(async () => {}),
+      verifyGameFile: vi.fn(async () => {}),
+    };
+
+    expect(await runModInstall(hashedMod, "C:\\Mods\\GTAV", deps)).toBe(true);
+    expect(deps.download).toHaveBeenCalledWith(
+      "gtav-menu",
+      "https://example.com/menu.zip",
+      "C:\\Mods\\GTAV",
+      "menu.zip",
+      "b".repeat(64),
+    );
+    expect(state[hashedMod.id].status).toBe("done");
   });
 
   it("aborts with error without downloading when verifyGameFile fails", async () => {

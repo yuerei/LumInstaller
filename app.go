@@ -2,9 +2,12 @@ package main
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net/http"
 	"net/url"
@@ -48,9 +51,10 @@ func (a *App) reqCtx() context.Context {
 // (e.g. to trust httptest.NewTLSServer's self-signed certificate).
 var httpTransport http.RoundTripper
 
-// newHTTPSClient returns an HTTP client that enforces HTTPS across all
-// redirects and caps redirect chains at 10 hops.
-func newHTTPSClient(timeout time.Duration) *http.Client {
+// newHTTPSClientWithCheck returns an HTTP client that enforces HTTPS across
+// all redirects, caps redirect chains at 10 hops, and optionally runs check on
+// each redirect target URL.
+func newHTTPSClientWithCheck(timeout time.Duration, check func(*url.URL) error) *http.Client {
 	return &http.Client{
 		Timeout:   timeout,
 		Transport: httpTransport,
@@ -61,9 +65,18 @@ func newHTTPSClient(timeout time.Duration) *http.Client {
 			if req.URL.Scheme != "https" {
 				return fmt.Errorf("refusing redirect to non-HTTPS URL (%s)", req.URL.Scheme)
 			}
+			if check != nil {
+				return check(req.URL)
+			}
 			return nil
 		},
 	}
+}
+
+// newHTTPSClient returns an HTTP client that enforces HTTPS across all
+// redirects and caps redirect chains at 10 hops.
+func newHTTPSClient(timeout time.Duration) *http.Client {
+	return newHTTPSClientWithCheck(timeout, nil)
 }
 
 func requireHTTPS(raw string) error {
@@ -120,8 +133,21 @@ func writeFileAtomic(destPath string, data []byte, perm os.FileMode) error {
 // On any failure the temp file is deleted and any existing destPath is left
 // untouched. If onProgress is non-nil it is throttled to ~100ms.
 func downloadFile(ctx context.Context, timeout time.Duration, rawURL, destPath string, onProgress func(downloaded, total int64)) (int64, int64, error) {
+	return downloadFileWithClient(ctx, newHTTPSClient(timeout), rawURL, destPath, "", onProgress)
+}
+
+func downloadFileWithClient(ctx context.Context, client *http.Client, rawURL, destPath, expectedSha256 string, onProgress func(downloaded, total int64)) (int64, int64, error) {
 	if err := requireHTTPS(rawURL); err != nil {
 		return 0, 0, err
+	}
+	expectedSha256 = strings.TrimSpace(expectedSha256)
+	if expectedSha256 != "" {
+		if len(expectedSha256) != 64 {
+			return 0, 0, fmt.Errorf("invalid expected checksum length")
+		}
+		if _, err := hex.DecodeString(expectedSha256); err != nil {
+			return 0, 0, fmt.Errorf("invalid expected checksum hex: %w", err)
+		}
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -132,7 +158,6 @@ func downloadFile(ctx context.Context, timeout time.Duration, rawURL, destPath s
 		return 0, 0, fmt.Errorf("cannot create destination folder: %w", err)
 	}
 
-	client := newHTTPSClient(timeout)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid request: %w", err)
@@ -166,12 +191,20 @@ func downloadFile(ctx context.Context, timeout time.Duration, rawURL, destPath s
 	var downloaded int64
 	buf := make([]byte, 64*1024)
 	lastEmit := time.Now()
+	var hasher hash.Hash
+	if expectedSha256 != "" {
+		hasher = sha256.New()
+	}
 
 	for {
 		n, readErr := resp.Body.Read(buf)
 		if n > 0 {
-			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
+			chunk := buf[:n]
+			if _, writeErr := tmpFile.Write(chunk); writeErr != nil {
 				return 0, total, fmt.Errorf("write failed: %w", writeErr)
+			}
+			if hasher != nil {
+				_, _ = hasher.Write(chunk)
 			}
 			downloaded += int64(n)
 			if onProgress != nil && time.Since(lastEmit) > 100*time.Millisecond {
@@ -189,6 +222,12 @@ func downloadFile(ctx context.Context, timeout time.Duration, rawURL, destPath s
 
 	if err := tmpFile.Close(); err != nil {
 		return 0, total, fmt.Errorf("closing downloaded file: %w", err)
+	}
+	if hasher != nil {
+		got := hex.EncodeToString(hasher.Sum(nil))
+		if !strings.EqualFold(got, expectedSha256) {
+			return 0, total, fmt.Errorf("checksum mismatch — download rejected")
+		}
 	}
 	if err := os.Rename(tmpPath, destPath); err != nil {
 		return 0, total, fmt.Errorf("finalizing download: %w", err)
@@ -359,7 +398,7 @@ func (a *App) cachedCatalog(fetchErr error) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("%w (no cached catalog available)", fetchErr)
 	}
-	if !json.Valid(data) || !isValidCatalogJSON(data) {
+	if !isValidCatalogJSON(data) {
 		return "", fmt.Errorf("%w (cached catalog is corrupt)", fetchErr)
 	}
 	return string(data), nil
@@ -397,8 +436,10 @@ func validateDownloadFilename(name string) error {
 // Download fetches the file at url into destFolder, emitting
 // "download:progress" events keyed by modID as it goes. If filename is
 // non-empty it is validated and used as the output name; otherwise the name is
-// derived from the URL. It returns the path of the downloaded file.
-func (a *App) Download(modID, rawURL, destFolder, filename string) (string, error) {
+// derived from the URL. When expectedSha256 is non-empty, the downloaded bytes
+// must match that SHA-256 hex digest before the file is finalized. It returns
+// the path of the downloaded file.
+func (a *App) Download(modID, rawURL, destFolder, filename, expectedSha256 string) (string, error) {
 	if strings.TrimSpace(destFolder) == "" {
 		return "", fmt.Errorf("no destination folder set")
 	}
@@ -448,7 +489,7 @@ func (a *App) Download(modID, rawURL, destFolder, filename string) (string, erro
 	}
 
 	start := time.Now()
-	downloaded, total, err := downloadFile(a.reqCtx(), 30*time.Minute, rawURL, destPath, func(dl, tot int64) {
+	downloaded, total, err := downloadFileWithClient(a.reqCtx(), newHTTPSClient(30*time.Minute), rawURL, destPath, expectedSha256, func(dl, tot int64) {
 		a.emitProgress(modID, dl, tot, start, false)
 	})
 	if err != nil {
@@ -542,6 +583,19 @@ func buildFreshPrismAccounts(username string) map[string]any {
 	}
 }
 
+func isOurPrismOfflineAccount(acct map[string]any) bool {
+	acctType, _ := acct["type"].(string)
+	if !strings.EqualFold(acctType, "Offline") {
+		return false
+	}
+	profile, _ := acct["profile"].(map[string]any)
+	if profile == nil {
+		return false
+	}
+	id, _ := profile["id"].(string)
+	return id == prismOfflineProfileID
+}
+
 func isMatchingOfflineAccount(acct map[string]any, username string) bool {
 	acctType, _ := acct["type"].(string)
 	if !strings.EqualFold(acctType, "Offline") {
@@ -595,13 +649,19 @@ func (a *App) PatchPrismAccount(username string) error {
 			doc = parsed
 		}
 	} else if !errors.Is(readErr, os.ErrNotExist) {
-		// Unreadable existing file; proceed with a fresh valid accounts.json.
-		doc = nil
+		return fmt.Errorf("reading accounts.json: %w", readErr)
 	}
 
 	if doc == nil {
 		doc = buildFreshPrismAccounts(username)
 	} else if rawAccounts, ok := doc["accounts"].([]any); ok {
+		hasOurID := false
+		for _, item := range rawAccounts {
+			if acct, isObj := item.(map[string]any); isObj && isOurPrismOfflineAccount(acct) {
+				hasOurID = true
+				break
+			}
+		}
 		updated := false
 		hasMSA := false
 		accounts := make([]any, 0, len(rawAccounts)+2)
@@ -614,7 +674,15 @@ func (a *App) PatchPrismAccount(username string) error {
 			if acctType, _ := acct["type"].(string); strings.EqualFold(acctType, "MSA") {
 				hasMSA = true
 			}
-			if !updated && isMatchingOfflineAccount(acct, username) {
+			matched := false
+			if !updated {
+				if hasOurID {
+					matched = isOurPrismOfflineAccount(acct)
+				} else {
+					matched = isMatchingOfflineAccount(acct, username)
+				}
+			}
+			if matched {
 				accounts = append(accounts, buildPrismOfflineAccount(username))
 				updated = true
 				continue

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"strings"
@@ -49,6 +50,22 @@ func (a *App) emitAppUpdate(percent float64, done bool, msg string) {
 	})
 }
 
+const allowedGitHubReleasePrefix = "/yuerei/luminstaller/releases/download/"
+
+func validateParsedUpdateURL(u *url.URL) error {
+	host := strings.ToLower(u.Hostname())
+	if !allowedUpdateHosts[host] {
+		return fmt.Errorf("refusing untrusted update host (%s)", host)
+	}
+	if host == "github.com" {
+		cleaned := strings.ToLower(path.Clean(u.Path))
+		if !strings.HasPrefix(cleaned, allowedGitHubReleasePrefix) {
+			return fmt.Errorf("refusing untrusted GitHub release path (%s)", u.Path)
+		}
+	}
+	return nil
+}
+
 func validateUpdateURL(raw string) error {
 	if err := requireHTTPS(raw); err != nil {
 		return err
@@ -57,11 +74,7 @@ func validateUpdateURL(raw string) error {
 	if err != nil {
 		return fmt.Errorf("invalid URL: %w", err)
 	}
-	host := strings.ToLower(u.Hostname())
-	if !allowedUpdateHosts[host] {
-		return fmt.Errorf("refusing untrusted update host (%s)", host)
-	}
-	return nil
+	return validateParsedUpdateURL(u)
 }
 
 // buildSwapScript returns the PowerShell updater script executed on Windows.
@@ -149,7 +162,8 @@ func (a *App) ApplyAppUpdate(exeURL, sha256URL string) error {
 
 	// Download the new exe into our unique temp file.
 	a.emitAppUpdate(0, false, "Downloading update…")
-	_, _, err = downloadFile(a.reqCtx(), 15*time.Minute, exeURL, newExe, func(downloaded, total int64) {
+	updateClient := newHTTPSClientWithCheck(15*time.Minute, validateParsedUpdateURL)
+	_, _, err = downloadFileWithClient(a.reqCtx(), updateClient, exeURL, newExe, "", func(downloaded, total int64) {
 		if total > 0 {
 			a.emitAppUpdate(float64(downloaded)/float64(total)*100, false, "Downloading update…")
 		}
@@ -193,7 +207,7 @@ func fetchExpectedSha(ctx context.Context, sha256URL string) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	client := newHTTPSClient(30 * time.Second)
+	client := newHTTPSClientWithCheck(30*time.Second, validateParsedUpdateURL)
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, sha256URL, nil)
 	if err != nil {
 		return "", err

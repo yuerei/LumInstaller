@@ -16,6 +16,7 @@ describe("parseCatalog", () => {
           size: 4096,
           filename: "pack.zip",
           url: "https://example.com/pack.zip",
+          sha256: "a".repeat(64),
           version: "1.2.3",
           minecraft: "1.20.1",
           loader: "fabric",
@@ -63,6 +64,7 @@ describe("parseCatalog", () => {
       size: 4096,
       filename: "pack.zip",
       url: "https://example.com/pack.zip",
+      sha256: "a".repeat(64),
       version: "1.2.3",
       minecraft: "1.20.1",
       loader: "fabric",
@@ -82,6 +84,7 @@ describe("parseCatalog", () => {
       size: 8192,
       filename: "BepInEx.zip",
       url: "https://example.com/bepinex.zip",
+      sha256: undefined,
       version: "3.2.4",
       minecraft: undefined,
       loader: undefined,
@@ -101,6 +104,7 @@ describe("parseCatalog", () => {
       size: 4096,
       filename: "LobbyExpansion.zip",
       url: "https://example.com/lobby.zip",
+      sha256: undefined,
       version: "1.0.2",
       minecraft: undefined,
       loader: undefined,
@@ -126,6 +130,7 @@ describe("parseCatalog", () => {
           url: "https://example.com/mod.zip",
           description: { nested: true },
           filename: 42,
+          sha256: 999,
           size: -10,
           version: ["1.0"],
           minecraft: 1201,
@@ -158,6 +163,7 @@ describe("parseCatalog", () => {
     const mod = catalog.mods[0];
     expect(mod.description).toBe("");
     expect(mod.filename).toBe("");
+    expect(mod.sha256).toBeUndefined();
     expect(mod.size).toBe(0);
     expect(mod.version).toBeUndefined();
     expect(mod.minecraft).toBeUndefined();

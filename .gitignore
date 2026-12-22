@@ -12,6 +12,7 @@
 # ---- Node / frontend ----
 frontend/node_modules/
 frontend/dist/
+frontend/package.json.md5
 node_modules/
 
 # ---- Editor / OS ----

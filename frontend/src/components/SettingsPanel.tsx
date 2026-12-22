@@ -19,7 +19,9 @@ export function SettingsPanel({
   onEnsureDefaults: (games: string[]) => Promise<void>;
   onSetFolder: (game: string, path: string) => void;
 }) {
-  const [missingFiles, setMissingFiles] = useState<Record<string, boolean>>({});
+  const [fileStatus, setFileStatus] = useState<
+    Record<string, "checking" | "ok" | "missing">
+  >({});
 
   useEffect(() => {
     onEnsureDefaults(games);
@@ -39,27 +41,27 @@ export function SettingsPanel({
       );
 
     if (checks.length === 0) {
-      setMissingFiles({});
+      setFileStatus({});
       return;
     }
 
-    Promise.all(
-      checks.map(async ({ game, path, reqFile }) => {
-        try {
-          await VerifyGameFile(path, reqFile);
-          return [game, false] as const;
-        } catch {
-          return [game, true] as const;
-        }
-      }),
-    ).then((results) => {
-      if (cancelled) return;
-      const next: Record<string, boolean> = {};
-      for (const [game, missing] of results) {
-        if (missing) next[game] = true;
-      }
-      setMissingFiles(next);
-    });
+    const initial: Record<string, "checking" | "ok" | "missing"> = {};
+    for (const { game } of checks) initial[game] = "checking";
+    setFileStatus(initial);
+
+    for (const { game, path, reqFile } of checks) {
+      VerifyGameFile(path, reqFile)
+        .then(() => {
+          if (!cancelled) {
+            setFileStatus((prev) => ({ ...prev, [game]: "ok" }));
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setFileStatus((prev) => ({ ...prev, [game]: "missing" }));
+          }
+        });
+    }
 
     return () => {
       cancelled = true;
@@ -87,7 +89,9 @@ export function SettingsPanel({
         const hasDefault = Boolean(def);
         const isDefault = Boolean(path) && path === def;
         const reqFile = requiredFiles[game];
-        const isMissing = Boolean(path && reqFile && missingFiles[game]);
+        const status = reqFile ? fileStatus[game] : "ok";
+        const isMissing = Boolean(path && reqFile && status === "missing");
+        const isVerified = Boolean(path && (!reqFile || status === "ok"));
         return (
           <Card key={game}>
             <CardContent className="flex items-center gap-4 py-4">
@@ -100,7 +104,7 @@ export function SettingsPanel({
                 {path ? (
                   <>
                     <p className="text-xs text-muted-foreground truncate flex items-center gap-1 mt-0.5">
-                      {!isMissing && (
+                      {isVerified && (
                         <Check className="size-3.5 text-brand shrink-0" />
                       )}
                       {path}

@@ -45,8 +45,8 @@ func TestExtractZip_ExtractsAndStripsServerFiles(t *testing.T) {
 
 	dest := filepath.Join(dir, ".minecraft")
 	app := &App{}
-	if err := app.extractZip("test", zipPath, dest); err != nil {
-		t.Fatalf("extractZip: %v", err)
+	if err := extractZipFile(zipPath, dest, app.minecraftExtractOptions("test")); err != nil {
+		t.Fatalf("extractZipFile: %v", err)
 	}
 
 	// Kept files exist.
@@ -73,7 +73,7 @@ func TestExtractZip_RejectsZipSlip(t *testing.T) {
 
 	dest := filepath.Join(dir, ".minecraft")
 	app := &App{}
-	err := app.extractZip("test", zipPath, dest)
+	err := extractZipFile(zipPath, dest, app.minecraftExtractOptions("test"))
 	if err == nil || !strings.Contains(err.Error(), "illegal path") {
 		t.Fatalf("expected zip-slip rejection, got: %v", err)
 	}
@@ -515,5 +515,103 @@ func TestVerifyGameFile(t *testing.T) {
 	// Control characters in destFolder are rejected.
 	if err := app.VerifyGameFile(gtfoDir+"\x00", "GTFO.exe"); err == nil {
 		t.Errorf("VerifyGameFile should reject destFolder with control characters")
+	}
+}
+
+func TestExtractZipFile_RejectsSymlinks(t *testing.T) {
+	dir := t.TempDir()
+	zipPath := filepath.Join(dir, "symlink.zip")
+	f, err := os.Create(zipPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zw := zip.NewWriter(f)
+	hdr := &zip.FileHeader{Name: "link.txt", Method: zip.Deflate}
+	hdr.SetMode(os.ModeSymlink | 0o777)
+	w, err := zw.CreateHeader(hdr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = w.Write([]byte("../secret.txt"))
+	if err := zw.Close(); err != nil {
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	err = extractZipFile(zipPath, filepath.Join(dir, "out"), extractOptions{})
+	if err == nil || !strings.Contains(err.Error(), "illegal symlink") {
+		t.Fatalf("expected symlink rejection, got: %v", err)
+	}
+}
+
+func TestValidateInstanceName_RejectsDotBeforeControlWhitespace(t *testing.T) {
+	if _, err := validateInstanceName("RLCraft.\t"); err == nil {
+		t.Errorf("expected trailing dot + tab to be rejected")
+	}
+	if _, err := validateInstanceName("RLCraft.\n"); err == nil {
+		t.Errorf("expected trailing dot + newline to be rejected")
+	}
+}
+
+func TestInstallMinecraftPack_RestoresModsOnOverwriteFailure(t *testing.T) {
+	root := t.TempDir()
+	existingMods := filepath.Join(root, "MyPack", ".minecraft", "mods")
+	if err := os.MkdirAll(existingMods, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	origJar := filepath.Join(existingMods, "working.jar")
+	if err := os.WriteFile(origJar, []byte("good-jar"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Build a zip that fails mid-extraction via a zip-slip entry.
+	badZip := filepath.Join(root, "bad-update.zip")
+	makeZip(t, badZip, map[string]string{
+		"mods/new.jar":  "new",
+		"../escape.txt": "evil",
+	})
+
+	app := &App{}
+	if _, err := app.InstallMinecraftPack("mypack", badZip, "MyPack", "1.20.1", "forge", "47.4.0"); err == nil {
+		t.Fatalf("expected overwrite extraction to fail")
+	}
+	got, err := os.ReadFile(origJar)
+	if err != nil || string(got) != "good-jar" {
+		t.Fatalf("expected original working.jar to be restored on failed overwrite, got %q err=%v", string(got), err)
+	}
+}
+
+func TestInstallZipMod_MultiFileFlatPluginAndLeadingDotSlash(t *testing.T) {
+	root := t.TempDir()
+	gtfoDir := filepath.Join(root, "GTFO")
+	zipPath := filepath.Join(root, "multi.zip")
+	makeZip(t, zipPath, map[string]string{
+		"./manifest.json": `{"name":"Multi"}`,
+		"./MyPlugin.pdb":  "pdb",
+		"./MyPlugin.dll":  "dll",
+	})
+
+	app := &App{}
+	marker, err := app.InstallZipMod("multi", zipPath, gtfoDir, "BepInEx/plugins", "")
+	if err != nil {
+		t.Fatalf("InstallZipMod: %v", err)
+	}
+	wantMarker := filepath.Join(gtfoDir, "BepInEx", "plugins", "MyPlugin.dll")
+	if marker != wantMarker {
+		t.Errorf("marker = %q, want %q", marker, wantMarker)
+	}
+	if _, err := os.Stat(filepath.Join(gtfoDir, "BepInEx", "plugins", "manifest.json")); !os.IsNotExist(err) {
+		t.Errorf("./manifest.json should be skipped")
+	}
+
+	// Zero matched files should not leave an empty target directory behind.
+	emptyTarget := filepath.Join(root, "EmptyGame")
+	noMatchZip := filepath.Join(root, "nomatch.zip")
+	makeZip(t, noMatchZip, map[string]string{"other/a.txt": "a"})
+	if _, err := app.InstallZipMod("nomatch", noMatchZip, emptyTarget, "sub/dir", "MissingSubdir"); err == nil {
+		t.Fatalf("expected error on 0 matched files")
+	}
+	if _, err := os.Stat(filepath.Join(emptyTarget, "sub", "dir")); !os.IsNotExist(err) {
+		t.Errorf("empty targetDir should not be created when 0 files match")
 	}
 }

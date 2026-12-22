@@ -23,6 +23,17 @@ function normalizePath(p: string): string {
   return trimmed.toLowerCase();
 }
 
+/** Exact folder match, case-insensitive and separator-agnostic. */
+export function isSameFolder(
+  a: string | undefined,
+  b: string | undefined,
+): boolean {
+  if (!a || !b) return false;
+  const normA = normalizePath(a);
+  const normB = normalizePath(b);
+  return Boolean(normA) && normA === normB;
+}
+
 /**
  * True when an installed record's path lives in the currently configured game
  * folder (exact match for legacy folder records, direct child file/instance
@@ -57,16 +68,12 @@ export function getMissingRequires(
   downloads: Record<string, DownloadState>,
 ): string[] {
   if (!mod.requires?.length) return [];
-  const normFolder = folder ? normalizePath(folder) : "";
   const missing: string[] = [];
   for (const depId of mod.requires) {
     const installedHere = isInstalledInFolder(installed[depId]?.path, folder);
     const dl = downloads[depId];
     const sessionDoneHere =
-      dl?.status === "done" &&
-      Boolean(normFolder) &&
-      Boolean(dl.folder) &&
-      normalizePath(dl.folder!) === normFolder;
+      dl?.status === "done" && isSameFolder(dl.folder, folder);
     if (!installedHere && !sessionDoneHere) {
       missing.push(modsById[depId]?.name ?? depId);
     }

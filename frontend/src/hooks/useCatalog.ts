@@ -64,6 +64,7 @@ export function parseCatalog(raw: string): Catalog {
         ? m.size
         : 0,
     filename: typeof m.filename === "string" ? m.filename : "",
+    sha256: optString(m.sha256),
     version: optString(m.version),
     minecraft: optString(m.minecraft),
     loader:

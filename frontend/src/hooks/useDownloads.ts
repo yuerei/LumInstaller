@@ -139,6 +139,7 @@ export async function runModInstall(
       mod.url,
       destFolder,
       mod.filename,
+      mod.sha256 || "",
     );
 
     const isPack = isMinecraftPack(mod);

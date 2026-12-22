@@ -123,24 +123,6 @@ func (a *App) RecordInstalledMod(id, name, game, version, loader, minecraft, ins
 	return writeInstalled(mods)
 }
 
-// RemoveInstalled deletes a record by id (no error if it wasn't present).
-func (a *App) RemoveInstalled(id string) error {
-	installedStore.Lock()
-	defer installedStore.Unlock()
-
-	mods, err := readInstalled()
-	if err != nil {
-		return err
-	}
-	out := mods[:0]
-	for _, m := range mods {
-		if m.ID != id {
-			out = append(out, m)
-		}
-	}
-	return writeInstalled(out)
-}
-
 // InstanceExists reports whether a PrismLauncher instance folder already exists
 // for the given instance name inside instancesRoot. Used to warn before an
 // overwrite. instancesRoot is the user's chosen Minecraft folder.

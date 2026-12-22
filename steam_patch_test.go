@@ -109,6 +109,18 @@ func TestApplySteamPatch_FailsClosedWhenSteamCheckErrors(t *testing.T) {
 	}
 }
 
+func TestApplySteamPatch_RejectsWhileSteamRunning(t *testing.T) {
+	prevCheck := checkSteamRunning
+	checkSteamRunning = func() (bool, error) { return true, nil }
+	t.Cleanup(func() { checkSteamRunning = prevCheck })
+
+	app := &App{}
+	err := app.ApplySteamPatch(t.TempDir())
+	if err == nil || !strings.Contains(err.Error(), "still running") {
+		t.Fatalf("expected Steam running rejection, got: %v", err)
+	}
+}
+
 func TestBuildRelaunchAsAdminCmd_UsesEnvVarNotInterpolation(t *testing.T) {
 	// Include ASCII apostrophe, Unicode right single quote (U+2019), semicolon, and PowerShell payload.
 	hostilePath := "C:\\Users\\bob\u2019 ; Write-Output INJECTED #\\a'b\\LumInstaller.exe"

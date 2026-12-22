@@ -213,6 +213,11 @@ func validateExtractSubdir(raw string) (string, error) {
 // rejecting empty names, dot segments, Windows-illegal characters, control
 // characters, and trailing dots/spaces.
 func validateInstanceName(raw string) (string, error) {
+	for _, r := range raw {
+		if r < 0x20 || r == 0x7f {
+			return "", fmt.Errorf("instance name contains invalid control characters")
+		}
+	}
 	if strings.TrimSpace(raw) == "" {
 		return "", fmt.Errorf("instance name is required")
 	}
@@ -220,16 +225,14 @@ func validateInstanceName(raw string) (string, error) {
 		return "", fmt.Errorf("instance name cannot end with a dot or space")
 	}
 	name := strings.TrimSpace(raw)
+	if strings.HasSuffix(name, ".") {
+		return "", fmt.Errorf("instance name cannot end with a dot or space")
+	}
 	if name == "." || name == ".." {
 		return "", fmt.Errorf("invalid instance name %q", name)
 	}
 	if strings.ContainsAny(name, `/\:*?"<>|`) {
 		return "", fmt.Errorf("instance name contains invalid characters")
-	}
-	for _, r := range name {
-		if r < 0x20 || r == 0x7f {
-			return "", fmt.Errorf("instance name contains invalid control characters")
-		}
 	}
 	return name, nil
 }
@@ -340,18 +343,33 @@ func (a *App) InstallMinecraftPack(modID, zipPath, instanceName, mcVersion, load
 		return "", fmt.Errorf("cannot create instance folder: %w", err)
 	}
 
+	modsDir := filepath.Join(mcDir, "mods")
+	var modsBackup string
 	succeeded := false
 	defer func() {
-		if !succeeded && !existedBefore {
-			_ = os.RemoveAll(instanceDir)
+		if !succeeded {
+			if !existedBefore {
+				_ = os.RemoveAll(instanceDir)
+			} else if modsBackup != "" {
+				_ = os.RemoveAll(modsDir)
+				_ = os.Rename(modsBackup, modsDir)
+			}
+		} else if modsBackup != "" {
+			_ = os.RemoveAll(modsBackup)
 		}
 	}()
 
-	// On overwrite/update, clear existing .minecraft/mods so stale jars don't
-	// cause duplicate-mod crashes in Forge/Fabric.
+	// On overwrite/update, move existing .minecraft/mods aside so stale jars
+	// don't cause duplicate-mod crashes, while allowing rollback on failure.
 	if existedBefore {
-		if err := os.RemoveAll(filepath.Join(mcDir, "mods")); err != nil {
-			return "", fmt.Errorf("clearing existing mods folder: %w", err)
+		if _, err := os.Stat(modsDir); err == nil {
+			backupDir := filepath.Join(mcDir, fmt.Sprintf(".mods-backup-%d", time.Now().UnixNano()))
+			if err := os.Rename(modsDir, backupDir); err != nil {
+				return "", fmt.Errorf("backing up existing mods folder: %w", err)
+			}
+			modsBackup = backupDir
+		} else if !errors.Is(err, os.ErrNotExist) {
+			return "", fmt.Errorf("checking existing mods folder: %w", err)
 		}
 	}
 
@@ -413,12 +431,9 @@ func (a *App) InstallZipMod(modID, zipPath, destFolder, extractTo, extractSubdir
 	}
 	defer closeZip()
 
-	if err := os.MkdirAll(targetDir, 0o755); err != nil {
-		return "", fmt.Errorf("cannot create destination folder: %w", err)
-	}
-
 	var fileCount int
 	var singleFile string
+	var firstDLL string
 	topDirs := make(map[string]bool)
 	var bepInExDir string
 
@@ -449,8 +464,12 @@ func (a *App) InstallZipMod(modID, zipPath, destFolder, extractTo, extractSubdir
 			}
 			if !isDir {
 				fileCount++
+				relOS := filepath.FromSlash(clean)
 				if fileCount == 1 {
-					singleFile = filepath.FromSlash(clean)
+					singleFile = relOS
+				}
+				if firstDLL == "" && strings.HasSuffix(strings.ToLower(clean), ".dll") {
+					firstDLL = relOS
 				}
 			}
 		},
@@ -483,20 +502,14 @@ func (a *App) InstallZipMod(modID, zipPath, destFolder, extractTo, extractSubdir
 		for dir := range topDirs {
 			markerPath = filepath.Join(targetDir, dir)
 		}
+	} else if firstDLL != "" {
+		markerPath = filepath.Join(targetDir, firstDLL)
+	} else if singleFile != "" {
+		markerPath = filepath.Join(targetDir, singleFile)
 	}
 
 	a.emitInstall(modID, 1, 1, true, "Installed")
 	return markerPath, nil
-}
-
-// extractZip safely unpacks a Minecraft pack src into destDir, guarding
-// against zip-slip, skipping server-only files, and emitting install:progress.
-func (a *App) extractZip(modID, src, destDir string) error {
-	if err := extractZipFile(src, destDir, a.minecraftExtractOptions(modID)); err != nil {
-		return err
-	}
-	a.emitInstall(modID, 1, 1, false, "Writing instance metadata…")
-	return nil
 }
 
 // extractZipFile safely unpacks src into destDir using opts.
@@ -535,13 +548,12 @@ func extractZipReader(r *zip.ReadCloser, destDir string, opts extractOptions) er
 	total := len(r.File)
 	lastEmit := time.Now()
 	for i, f := range r.File {
-		relName := f.Name
+		relName := strings.ReplaceAll(filepath.ToSlash(f.Name), "\\", "/")
+		for strings.HasPrefix(relName, "./") {
+			relName = strings.TrimPrefix(relName, "./")
+		}
 		if stripPrefix != "" {
-			norm := strings.ReplaceAll(filepath.ToSlash(f.Name), "\\", "/")
-			for strings.HasPrefix(norm, "./") || strings.HasPrefix(norm, "/") {
-				norm = strings.TrimPrefix(norm, "./")
-				norm = strings.TrimPrefix(norm, "/")
-			}
+			norm := strings.TrimLeft(relName, "/")
 			if norm == stripPrefix || !strings.HasPrefix(norm, stripPrefix+"/") {
 				continue
 			}
