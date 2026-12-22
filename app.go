@@ -3,13 +3,16 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -17,7 +20,9 @@ import (
 
 // App struct
 type App struct {
-	ctx context.Context
+	ctx           context.Context
+	appUpdating   atomic.Bool
+	steamPatching atomic.Bool
 }
 
 // NewApp creates a new App application struct
@@ -31,17 +36,182 @@ func (a *App) startup(ctx context.Context) {
 	a.ctx = ctx
 }
 
+// reqCtx returns a non-nil context for outbound HTTP requests and commands.
+func (a *App) reqCtx() context.Context {
+	if a != nil && a.ctx != nil {
+		return a.ctx
+	}
+	return context.Background()
+}
+
+// httpTransport overrides the Transport used by newHTTPSClient in tests
+// (e.g. to trust httptest.NewTLSServer's self-signed certificate).
+var httpTransport http.RoundTripper
+
+// newHTTPSClient returns an HTTP client that enforces HTTPS across all
+// redirects and caps redirect chains at 10 hops.
+func newHTTPSClient(timeout time.Duration) *http.Client {
+	return &http.Client{
+		Timeout:   timeout,
+		Transport: httpTransport,
+		CheckRedirect: func(req *http.Request, via []*http.Request) error {
+			if len(via) >= 10 {
+				return fmt.Errorf("stopped after 10 redirects")
+			}
+			if req.URL.Scheme != "https" {
+				return fmt.Errorf("refusing redirect to non-HTTPS URL (%s)", req.URL.Scheme)
+			}
+			return nil
+		},
+	}
+}
+
+func requireHTTPS(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("invalid URL: %w", err)
+	}
+	if u.Scheme != "https" {
+		return fmt.Errorf("refusing non-HTTPS URL (%s)", u.Scheme)
+	}
+	if u.Host == "" {
+		return fmt.Errorf("invalid URL: missing host")
+	}
+	return nil
+}
+
+// writeFileAtomic writes data to a unique temp file in filepath.Dir(destPath),
+// closes it, and atomically renames it into place.
+func writeFileAtomic(destPath string, data []byte, perm os.FileMode) error {
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	tmp, err := os.CreateTemp(dir, ".luminstaller-*.tmp")
+	if err != nil {
+		return err
+	}
+	tmpPath := tmp.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmp.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+	if _, err := tmp.Write(data); err != nil {
+		return err
+	}
+	if err := tmp.Chmod(perm); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		return err
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return err
+	}
+	ok = true
+	return nil
+}
+
+// downloadFile streams rawURL (HTTPS only) to a unique temp file in
+// filepath.Dir(destPath), checks Close, and atomically renames it to destPath.
+// On any failure the temp file is deleted and any existing destPath is left
+// untouched. If onProgress is non-nil it is throttled to ~100ms.
+func downloadFile(ctx context.Context, timeout time.Duration, rawURL, destPath string, onProgress func(downloaded, total int64)) (int64, int64, error) {
+	if err := requireHTTPS(rawURL); err != nil {
+		return 0, 0, err
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	dir := filepath.Dir(destPath)
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return 0, 0, fmt.Errorf("cannot create destination folder: %w", err)
+	}
+
+	client := newHTTPSClient(timeout)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return 0, 0, fmt.Errorf("invalid request: %w", err)
+	}
+	req.Header.Set("User-Agent", "LumInstaller")
+
+	resp, err := client.Do(req)
+	if err != nil {
+		return 0, 0, fmt.Errorf("request failed: %w", err)
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		return 0, 0, fmt.Errorf("server returned %s", resp.Status)
+	}
+
+	tmpFile, err := os.CreateTemp(dir, ".luminstaller-dl-*.tmp")
+	if err != nil {
+		return 0, 0, fmt.Errorf("cannot create file: %w", err)
+	}
+	tmpPath := tmpFile.Name()
+	ok := false
+	defer func() {
+		if !ok {
+			_ = tmpFile.Close()
+			_ = os.Remove(tmpPath)
+		}
+	}()
+
+	total := resp.ContentLength
+	var downloaded int64
+	buf := make([]byte, 64*1024)
+	lastEmit := time.Now()
+
+	for {
+		n, readErr := resp.Body.Read(buf)
+		if n > 0 {
+			if _, writeErr := tmpFile.Write(buf[:n]); writeErr != nil {
+				return 0, total, fmt.Errorf("write failed: %w", writeErr)
+			}
+			downloaded += int64(n)
+			if onProgress != nil && time.Since(lastEmit) > 100*time.Millisecond {
+				onProgress(downloaded, total)
+				lastEmit = time.Now()
+			}
+		}
+		if readErr == io.EOF {
+			break
+		}
+		if readErr != nil {
+			return 0, total, fmt.Errorf("read failed: %w", readErr)
+		}
+	}
+
+	if err := tmpFile.Close(); err != nil {
+		return 0, total, fmt.Errorf("closing downloaded file: %w", err)
+	}
+	if err := os.Rename(tmpPath, destPath); err != nil {
+		return 0, total, fmt.Errorf("finalizing download: %w", err)
+	}
+	ok = true
+	return downloaded, total, nil
+}
+
 // ChooseFolder opens a native folder-picker dialog and returns the
 // selected path (empty string if the user cancels).
 func (a *App) ChooseFolder() (string, error) {
+	if a.ctx == nil {
+		return "", fmt.Errorf("application context not initialized")
+	}
 	return runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{
 		Title: "Choose download folder",
 	})
 }
 
 // DefaultGameFolder returns a sensible default install directory for a given
-// game, creating it if necessary. Returns an empty string if there is no known
-// default for the game (the caller should then prompt the user).
+// game without creating it on disk (directories are created lazily on write).
+// Returns an empty string if there is no known default for the game (the
+// caller should then prompt the user).
 //
 // For Minecraft it uses a launcher's "instances" folder under %APPDATA%,
 // preferring one that already exists (Ely PrismLauncher, then PrismLauncher).
@@ -67,12 +237,9 @@ func (a *App) DefaultGameFolder(game string) (string, error) {
 			}
 		}
 
-		// None exist yet: fall back to PrismLauncher and create it.
-		fallback := candidates[len(candidates)-1]
-		if err := os.MkdirAll(fallback, 0o755); err != nil {
-			return "", fmt.Errorf("cannot create instances folder: %w", err)
-		}
-		return fallback, nil
+		// None exist yet: return PrismLauncher's path without creating it so we
+		// don't falsely create %APPDATA%\PrismLauncher before installation.
+		return candidates[len(candidates)-1], nil
 	default:
 		return "", nil
 	}
@@ -80,7 +247,7 @@ func (a *App) DefaultGameFolder(game string) (string, error) {
 
 // catalogURL is the remote source of truth for the mod catalog. Served over a
 // CDN so we get caching and avoid GitHub raw rate limits.
-const catalogURL = "https://cdn.jsdelivr.net/gh/yuerei/luminstaller-catalog@main/catalog.json"
+var catalogURL = "https://cdn.jsdelivr.net/gh/yuerei/luminstaller-catalog@main/catalog.json"
 
 // appDataDir returns (and creates) the app's data directory under %APPDATA%.
 func appDataDir() (string, error) {
@@ -110,6 +277,22 @@ func catalogCachePath() (string, error) {
 	return filepath.Join(dir, "catalog.json"), nil
 }
 
+// isValidCatalogJSON checks that data is a valid JSON object containing a
+// non-null "mods" array.
+func isValidCatalogJSON(data []byte) bool {
+	if !json.Valid(data) {
+		return false
+	}
+	var envelope struct {
+		Mods json.RawMessage `json:"mods"`
+	}
+	if err := json.Unmarshal(data, &envelope); err != nil || len(envelope.Mods) == 0 {
+		return false
+	}
+	var mods []json.RawMessage
+	return json.Unmarshal(envelope.Mods, &mods) == nil && mods != nil
+}
+
 // FetchCatalog downloads the catalog JSON from the remote CDN and returns it as
 // a raw string for the frontend to parse. On any network failure it falls back
 // to the last cached copy on disk. On success it refreshes that cache.
@@ -117,12 +300,16 @@ func catalogCachePath() (string, error) {
 // Returning the raw JSON (rather than a typed struct) keeps the schema's single
 // source of truth in the frontend's TypeScript types.
 func (a *App) FetchCatalog() (string, error) {
-	client := &http.Client{Timeout: 20 * time.Second}
+	if err := requireHTTPS(catalogURL); err != nil {
+		return a.cachedCatalog(err)
+	}
 
-	req, err := http.NewRequestWithContext(a.ctx, http.MethodGet, catalogURL, nil)
+	client := newHTTPSClient(20 * time.Second)
+	req, err := http.NewRequestWithContext(a.reqCtx(), http.MethodGet, catalogURL, nil)
 	if err != nil {
 		return a.cachedCatalog(fmt.Errorf("invalid catalog request: %w", err))
 	}
+	req.Header.Set("User-Agent", "LumInstaller")
 
 	resp, err := client.Do(req)
 	if err != nil {
@@ -140,21 +327,21 @@ func (a *App) FetchCatalog() (string, error) {
 		return a.cachedCatalog(fmt.Errorf("reading catalog failed: %w", err))
 	}
 
-	// Validate it parses as JSON before trusting/caching it.
-	if !json.Valid(body) {
-		return a.cachedCatalog(fmt.Errorf("catalog is not valid JSON"))
+	// Validate it is a JSON object with a "mods" array before trusting/caching it.
+	if !isValidCatalogJSON(body) {
+		return a.cachedCatalog(fmt.Errorf("catalog is not a valid catalog JSON object"))
 	}
 
-	// Refresh the on-disk cache (best effort — a cache write failure is not fatal).
+	// Refresh the on-disk cache atomically (best effort — a cache write failure is not fatal).
 	if path, cerr := catalogCachePath(); cerr == nil {
-		_ = os.WriteFile(path, body, 0o644)
+		_ = writeFileAtomic(path, body, 0o644)
 	}
 
 	return string(body), nil
 }
 
 // cachedCatalog returns the on-disk cached catalog, wrapping fetchErr if the
-// cache is also unavailable so the caller sees the original failure cause.
+// cache is unavailable or corrupt so the caller sees the original failure cause.
 func (a *App) cachedCatalog(fetchErr error) (string, error) {
 	path, err := catalogCachePath()
 	if err != nil {
@@ -163,6 +350,9 @@ func (a *App) cachedCatalog(fetchErr error) (string, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return "", fmt.Errorf("%w (no cached catalog available)", fetchErr)
+	}
+	if !json.Valid(data) || !isValidCatalogJSON(data) {
+		return "", fmt.Errorf("%w (cached catalog is corrupt)", fetchErr)
 	}
 	return string(data), nil
 }
@@ -178,92 +368,83 @@ type DownloadProgress struct {
 	Done       bool    `json:"done"`
 }
 
+func validateDownloadFilename(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid filename %q", name)
+	}
+	if strings.ContainsAny(name, `/\:*?"<>|`) {
+		return fmt.Errorf("filename contains invalid characters")
+	}
+	if strings.HasSuffix(name, ".") || strings.HasSuffix(name, " ") {
+		return fmt.Errorf("filename cannot end with a dot or space")
+	}
+	for _, r := range name {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("filename contains invalid control characters")
+		}
+	}
+	return nil
+}
+
 // Download fetches the file at url into destFolder, emitting
 // "download:progress" events keyed by modID as it goes. If filename is
-// non-empty it is used (sanitized) as the output name; otherwise the name is
-// derived from the URL. It returns the absolute path of the downloaded file.
+// non-empty it is validated and used as the output name; otherwise the name is
+// derived from the URL. It returns the path of the downloaded file.
 func (a *App) Download(modID, rawURL, destFolder, filename string) (string, error) {
-	if destFolder == "" {
+	if strings.TrimSpace(destFolder) == "" {
 		return "", fmt.Errorf("no destination folder set")
 	}
 
-	// Only allow HTTPS downloads from the catalog.
+	if err := requireHTTPS(rawURL); err != nil {
+		return "", err
+	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return "", fmt.Errorf("invalid URL: %w", err)
 	}
-	if parsed.Scheme != "https" {
-		return "", fmt.Errorf("refusing non-HTTPS URL (%s)", parsed.Scheme)
+
+	var name string
+	if filename != "" {
+		if strings.TrimSpace(filename) == "" {
+			return "", fmt.Errorf("invalid filename")
+		}
+		if err := validateDownloadFilename(filename); err != nil {
+			return "", err
+		}
+		name = filename
+	} else {
+		name = path.Base(parsed.Path)
+		if name == "" || name == "." || name == "/" || name == ".." {
+			name = "download.bin"
+		}
+		if err := validateDownloadFilename(name); err != nil {
+			return "", err
+		}
 	}
 
-	// Pick a filename: prefer the catalog-provided one, else derive from the URL.
-	name := filename
-	if name == "" {
-		name = parsed.Path
-	}
-	// filepath.Base strips any directory components, defeating path traversal.
-	name = filepath.Base(name)
-	if i := strings.IndexAny(name, "?#"); i >= 0 {
-		name = name[:i]
-	}
-	if name == "" || name == "." || name == string(filepath.Separator) {
-		name = "download.bin"
+	destAbs, err := filepath.Abs(destFolder)
+	if err != nil {
+		return "", fmt.Errorf("cannot resolve destination folder: %w", err)
 	}
 	destPath := filepath.Join(destFolder, name)
-
-	client := &http.Client{
-		// A generous overall timeout guards against a server that accepts the
-		// connection then stalls indefinitely. Large files are still fine.
-		Timeout: 30 * time.Minute,
-	}
-
-	req, err := http.NewRequestWithContext(a.ctx, http.MethodGet, rawURL, nil)
+	targetAbs, err := filepath.Abs(destPath)
 	if err != nil {
-		return "", fmt.Errorf("invalid request: %w", err)
+		return "", fmt.Errorf("cannot resolve download path: %w", err)
+	}
+	prefix := destAbs
+	if !strings.HasSuffix(prefix, string(os.PathSeparator)) {
+		prefix += string(os.PathSeparator)
+	}
+	if !strings.HasPrefix(targetAbs, prefix) {
+		return "", fmt.Errorf("download path escapes destination folder")
 	}
 
-	resp, err := client.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("request failed: %w", err)
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("server returned %s", resp.Status)
-	}
-
-	out, err := os.Create(destPath)
-	if err != nil {
-		return "", fmt.Errorf("cannot create file: %w", err)
-	}
-	defer out.Close()
-
-	total := resp.ContentLength
-	var downloaded int64
-	buf := make([]byte, 32*1024)
 	start := time.Now()
-	lastEmit := time.Now()
-
-	for {
-		n, readErr := resp.Body.Read(buf)
-		if n > 0 {
-			if _, writeErr := out.Write(buf[:n]); writeErr != nil {
-				return "", fmt.Errorf("write failed: %w", writeErr)
-			}
-			downloaded += int64(n)
-
-			// Throttle events to ~every 100ms so we don't flood the frontend.
-			if time.Since(lastEmit) > 100*time.Millisecond {
-				a.emitProgress(modID, downloaded, total, start, false)
-				lastEmit = time.Now()
-			}
-		}
-		if readErr == io.EOF {
-			break
-		}
-		if readErr != nil {
-			return "", fmt.Errorf("read failed: %w", readErr)
-		}
+	downloaded, total, err := downloadFile(a.reqCtx(), 30*time.Minute, rawURL, destPath, func(dl, tot int64) {
+		a.emitProgress(modID, dl, tot, start, false)
+	})
+	if err != nil {
+		return "", err
 	}
 
 	// Final 100% event.
@@ -280,59 +461,106 @@ func prismDir() (string, error) {
 	return filepath.Join(appData, "PrismLauncher"), nil
 }
 
-// IsPrismLauncherInstalled reports whether PrismLauncher's data folder exists
-// under %APPDATA%\PrismLauncher.
+// isPrismDirInstalled checks for a real PrismLauncher marker file inside dir,
+// not merely the directory's existence.
+func isPrismDirInstalled(dir string) bool {
+	info, err := os.Stat(dir)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	for _, marker := range []string{"prismlauncher.cfg", "accounts.json"} {
+		if fi, err := os.Stat(filepath.Join(dir, marker)); err == nil && !fi.IsDir() {
+			return true
+		}
+	}
+	return false
+}
+
+// IsPrismLauncherInstalled reports whether PrismLauncher appears to be
+// installed under %APPDATA%\PrismLauncher (verified via marker files).
 func (a *App) IsPrismLauncherInstalled() bool {
 	dir, err := prismDir()
 	if err != nil {
 		return false
 	}
-	info, err := os.Stat(dir)
-	return err == nil && info.IsDir()
+	return isPrismDirInstalled(dir)
 }
 
-// prismAccountsTemplate is the accounts.json content written by PatchPrismAccount.
-// The %s placeholder is replaced with the chosen username (used in two places).
-const prismAccountsTemplate = `{
-    "accounts": [
-        {
-            "entitlement": {
-                "canPlayMinecraft": true,
-                "ownsMinecraft": true
-            },
-            "msa-client-id": "",
-            "type": "MSA"
-        },
-        {
-            "active": true,
-            "profile": {
-                "capes": [],
-                "id": "0c79d88a112537a0a302f01afa6bc94a",
-                "name": "%[1]s",
-                "skin": {
-                    "id": "",
-                    "url": "",
-                    "variant": ""
-                }
-            },
-            "type": "Offline",
-            "ygg": {
-                "extra": {
-                    "clientToken": "8be89b1112474b5fb8f061699ff41bda",
-                    "userName": "%[1]s"
-                },
-                "iat": 1738858981,
-                "token": "0"
-            }
-        }
-    ],
-    "formatVersion": 3
-}
-`
+const prismOfflineProfileID = "0c79d88a112537a0a302f01afa6bc94a"
 
-// PatchPrismAccount writes an offline account entry with the given username
-// into %APPDATA%\PrismLauncher\accounts.json.
+func buildPrismOfflineAccount(username string) map[string]any {
+	return map[string]any{
+		"active": true,
+		"profile": map[string]any{
+			"capes": []any{},
+			"id":    prismOfflineProfileID,
+			"name":  username,
+			"skin": map[string]any{
+				"id":      "",
+				"url":     "",
+				"variant": "",
+			},
+		},
+		"type": "Offline",
+		"ygg": map[string]any{
+			"extra": map[string]any{
+				"clientToken": "8be89b1112474b5fb8f061699ff41bda",
+				"userName":    username,
+			},
+			"iat":   1738858981,
+			"token": "0",
+		},
+	}
+}
+
+func buildPrismMSAStub() map[string]any {
+	return map[string]any{
+		"entitlement": map[string]any{
+			"canPlayMinecraft": true,
+			"ownsMinecraft":    true,
+		},
+		"msa-client-id": "",
+		"type":          "MSA",
+	}
+}
+
+func buildFreshPrismAccounts(username string) map[string]any {
+	return map[string]any{
+		"accounts": []any{
+			buildPrismMSAStub(),
+			buildPrismOfflineAccount(username),
+		},
+		"formatVersion": 3,
+	}
+}
+
+func isMatchingOfflineAccount(acct map[string]any, username string) bool {
+	acctType, _ := acct["type"].(string)
+	if !strings.EqualFold(acctType, "Offline") {
+		return false
+	}
+	profile, _ := acct["profile"].(map[string]any)
+	if profile == nil {
+		return false
+	}
+	if id, _ := profile["id"].(string); id == prismOfflineProfileID {
+		return true
+	}
+	if name, _ := profile["name"].(string); strings.EqualFold(name, username) {
+		return true
+	}
+	return false
+}
+
+// PatchPrismAccount writes or merges an offline account entry with the given
+// username into %APPDATA%\PrismLauncher\accounts.json, backing up any existing
+// accounts.json to accounts.json.bak first.
 func (a *App) PatchPrismAccount(username string) error {
+	for _, r := range username {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("username contains invalid control characters")
+		}
+	}
 	username = strings.TrimSpace(username)
 	if username == "" {
 		return fmt.Errorf("username is required")
@@ -342,22 +570,80 @@ func (a *App) PatchPrismAccount(username string) error {
 	if err != nil {
 		return err
 	}
-	if info, statErr := os.Stat(dir); statErr != nil || !info.IsDir() {
+	if !isPrismDirInstalled(dir) {
 		return fmt.Errorf("PrismLauncher is not installed")
 	}
 
-	// Escape the username so it is valid inside a JSON string.
-	safe := strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(username)
-	content := fmt.Sprintf(prismAccountsTemplate, safe)
-
 	destPath := filepath.Join(dir, "accounts.json")
-	if err := os.WriteFile(destPath, []byte(content), 0o644); err != nil {
+	backupPath := destPath + ".bak"
+
+	var doc map[string]any
+	if existing, readErr := os.ReadFile(destPath); readErr == nil {
+		if err := writeFileAtomic(backupPath, existing, 0o644); err != nil {
+			return fmt.Errorf("backing up accounts.json: %w", err)
+		}
+		var parsed map[string]any
+		if err := json.Unmarshal(existing, &parsed); err == nil && parsed != nil {
+			doc = parsed
+		}
+	} else if !errors.Is(readErr, os.ErrNotExist) {
+		// Unreadable existing file; proceed with a fresh valid accounts.json.
+		doc = nil
+	}
+
+	if doc == nil {
+		doc = buildFreshPrismAccounts(username)
+	} else if rawAccounts, ok := doc["accounts"].([]any); ok {
+		updated := false
+		hasMSA := false
+		accounts := make([]any, 0, len(rawAccounts)+2)
+		for _, item := range rawAccounts {
+			acct, isObj := item.(map[string]any)
+			if !isObj {
+				accounts = append(accounts, item)
+				continue
+			}
+			if acctType, _ := acct["type"].(string); strings.EqualFold(acctType, "MSA") {
+				hasMSA = true
+			}
+			if !updated && isMatchingOfflineAccount(acct, username) {
+				accounts = append(accounts, buildPrismOfflineAccount(username))
+				updated = true
+				continue
+			}
+			acct["active"] = false
+			accounts = append(accounts, acct)
+		}
+		if !hasMSA {
+			accounts = append([]any{buildPrismMSAStub()}, accounts...)
+		}
+		if !updated {
+			accounts = append(accounts, buildPrismOfflineAccount(username))
+		}
+		doc["accounts"] = accounts
+		if doc["formatVersion"] == nil {
+			doc["formatVersion"] = 3
+		}
+	} else {
+		doc = buildFreshPrismAccounts(username)
+	}
+
+	data, err := json.MarshalIndent(doc, "", "    ")
+	if err != nil {
+		return fmt.Errorf("encoding accounts.json: %w", err)
+	}
+	data = append(data, '\n')
+
+	if err := writeFileAtomic(destPath, data, 0o644); err != nil {
 		return fmt.Errorf("cannot write accounts.json: %w", err)
 	}
 	return nil
 }
 
 func (a *App) emitProgress(modID string, downloaded, total int64, start time.Time, done bool) {
+	if a.ctx == nil {
+		return
+	}
 	elapsed := time.Since(start).Seconds()
 	var speed, eta, percent float64
 	if elapsed > 0 {

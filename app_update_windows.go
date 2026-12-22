@@ -3,48 +3,44 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"os"
-	"path/filepath"
+	"strconv"
 )
 
 // swapAndRelaunch replaces oldExe with newExe and relaunches, after the current
 // process exits. A running .exe can't overwrite itself on Windows, so we spawn
-// a detached batch script that waits for this PID to die, swaps the files, then
-// starts the new exe and deletes itself.
+// a detached PowerShell script (passing paths and PID via environment
+// variables) that waits for this PID to exit, copies the new binary into place,
+// launches it, and deletes itself.
 func swapAndRelaunch(oldExe, newExe string) error {
-	pid := os.Getpid()
-
-	script := fmt.Sprintf(`@echo off
-rem Wait for the app (PID %d) to exit.
-:waitloop
-tasklist /FI "PID eq %d" 2>NUL | find "%d" >NUL
-if not errorlevel 1 (
-  timeout /t 1 /nobreak >NUL
-  goto waitloop
-)
-rem Replace the executable, retrying briefly in case the handle lingers.
-set /a tries=0
-:copyloop
-copy /Y "%s" "%s" >NUL
-if errorlevel 1 (
-  set /a tries+=1
-  if %%tries%% LSS 10 (
-    timeout /t 1 /nobreak >NUL
-    goto copyloop
-  )
-)
-del /Q "%s" >NUL 2>&1
-start "" "%s"
-del /Q "%%~f0" >NUL 2>&1
-`, pid, pid, pid, newExe, oldExe, newExe, oldExe)
-
-	scriptPath := filepath.Join(os.TempDir(), "LumInstaller-update.bat")
-	if err := os.WriteFile(scriptPath, []byte(script), 0o644); err != nil {
-		return err
+	f, err := os.CreateTemp("", "LumInstaller-update-*.ps1")
+	if err != nil {
+		return fmt.Errorf("creating update script: %w", err)
+	}
+	scriptPath := f.Name()
+	if _, err := f.WriteString(buildSwapScript()); err != nil {
+		_ = f.Close()
+		_ = os.Remove(scriptPath)
+		return fmt.Errorf("writing update script: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		_ = os.Remove(scriptPath)
+		return fmt.Errorf("closing update script: %w", err)
 	}
 
 	// Launch the updater detached and hidden so it survives our exit.
-	cmd := hiddenCommand("cmd", "/C", scriptPath)
-	return cmd.Start()
+	cmd := hiddenCommand(context.Background(), "powershell",
+		"-NoProfile", "-ExecutionPolicy", "Bypass", "-File", scriptPath)
+	cmd.Env = append(os.Environ(),
+		"LUM_OLD_EXE="+oldExe,
+		"LUM_NEW_EXE="+newExe,
+		"LUM_PID="+strconv.Itoa(os.Getpid()),
+	)
+	if err := cmd.Start(); err != nil {
+		_ = os.Remove(scriptPath)
+		return err
+	}
+	return nil
 }

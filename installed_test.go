@@ -84,6 +84,25 @@ func TestInstanceExists(t *testing.T) {
 	}
 }
 
+func TestInstanceExists_RejectsTraversal(t *testing.T) {
+	base := t.TempDir()
+	instancesRoot := filepath.Join(base, "instances")
+	sibling := filepath.Join(base, "sibling")
+	if err := os.MkdirAll(instancesRoot, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(sibling, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	app := &App{}
+	for _, bad := range []string{"..", ".", "../sibling", `..\sibling`, "RLCraft.", "RLCraft "} {
+		if app.InstanceExists(instancesRoot, bad) {
+			t.Errorf("InstanceExists should reject %q", bad)
+		}
+	}
+}
+
 func TestInstalledStore_CorruptFileRecovers(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
@@ -105,17 +124,28 @@ func TestInstalledStore_CorruptFileRecovers(t *testing.T) {
 	}
 }
 
-func TestReconcileInstalled_PrunesMissingPaths(t *testing.T) {
+func TestReconcileInstalled_PrunesOnlyNotExistAndKeepsRegularFiles(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 	app := &App{}
 
-	// One record whose path exists, one whose path is gone, one with no path.
-	existing := filepath.Join(tmp, "instances", "RLCraft")
-	if err := os.MkdirAll(existing, 0o755); err != nil {
+	// Existing dir, existing regular file, missing path, and empty path.
+	existingDir := filepath.Join(tmp, "instances", "RLCraft")
+	if err := os.MkdirAll(existingDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := app.RecordInstalledMod("rlcraft", "RLCraft", "Minecraft", "2.9.3", "forge", "1.12.2", "RLCraft", existing); err != nil {
+	existingFile := filepath.Join(tmp, "mods", "menu.dll")
+	if err := os.MkdirAll(filepath.Dir(existingFile), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(existingFile, []byte("dll"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := app.RecordInstalledMod("rlcraft", "RLCraft", "Minecraft", "2.9.3", "forge", "1.12.2", "RLCraft", existingDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := app.RecordInstalledMod("plainfile", "Menu", "GTA V", "1.0", "", "", "", existingFile); err != nil {
 		t.Fatal(err)
 	}
 	if err := app.RecordInstalledMod("gone", "Gone", "Minecraft", "1.0", "forge", "1.20.1", "Gone", filepath.Join(tmp, "instances", "Gone")); err != nil {
@@ -135,7 +165,10 @@ func TestReconcileInstalled_PrunesMissingPaths(t *testing.T) {
 		ids[m.ID] = true
 	}
 	if !ids["rlcraft"] {
-		t.Errorf("existing-path record should survive")
+		t.Errorf("existing-dir record should survive")
+	}
+	if !ids["plainfile"] {
+		t.Errorf("existing regular-file record should survive")
 	}
 	if ids["gone"] {
 		t.Errorf("missing-path record should be pruned")
@@ -146,7 +179,7 @@ func TestReconcileInstalled_PrunesMissingPaths(t *testing.T) {
 
 	// The prune must be persisted.
 	after, _ := app.GetInstalledMods()
-	if len(after) != 2 {
-		t.Errorf("expected 2 persisted after reconcile, got %d", len(after))
+	if len(after) != 3 {
+		t.Errorf("expected 3 persisted after reconcile, got %d", len(after))
 	}
 }

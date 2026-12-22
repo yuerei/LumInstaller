@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,7 +21,7 @@ type InstalledMod struct {
 	Loader       string `json:"loader,omitempty"`
 	Minecraft    string `json:"minecraft,omitempty"`
 	InstanceName string `json:"instanceName,omitempty"`
-	// Path is the install location (instance dir for modpacks, else the folder).
+	// Path is the install location (instance dir for modpacks, else the file/folder).
 	Path string `json:"path,omitempty"`
 	// InstalledAt is an RFC3339 timestamp of the last successful install.
 	InstalledAt string `json:"installedAt"`
@@ -52,7 +53,7 @@ func readInstalled() ([]InstalledMod, error) {
 	}
 	data, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if errors.Is(err, os.ErrNotExist) {
 			return []InstalledMod{}, nil
 		}
 		return nil, err
@@ -78,15 +79,17 @@ func writeInstalled(mods []InstalledMod) error {
 	if err != nil {
 		return err
 	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, 0o644); err != nil {
-		return err
-	}
-	return os.Rename(tmp, path)
+	return writeFileAtomic(path, data, 0o644)
 }
 
-// recordInstall inserts or updates a record (keyed by id) and persists it.
-func (a *App) recordInstall(rec InstalledMod) error {
+// RecordInstalledMod persists an install record from the frontend after a
+// successful install/download. All fields except id are optional metadata.
+func (a *App) RecordInstalledMod(id, name, game, version, loader, minecraft, instanceName, path string) error {
+	id = strings.TrimSpace(id)
+	if id == "" {
+		return fmt.Errorf("id is required")
+	}
+
 	installedStore.Lock()
 	defer installedStore.Unlock()
 
@@ -94,7 +97,17 @@ func (a *App) recordInstall(rec InstalledMod) error {
 	if err != nil {
 		return err
 	}
-	rec.InstalledAt = time.Now().UTC().Format(time.RFC3339)
+	rec := InstalledMod{
+		ID:           id,
+		Name:         name,
+		Game:         game,
+		Version:      version,
+		Loader:       loader,
+		Minecraft:    minecraft,
+		InstanceName: instanceName,
+		Path:         path,
+		InstalledAt:  time.Now().UTC().Format(time.RFC3339),
+	}
 
 	replaced := false
 	for i := range mods {
@@ -108,25 +121,6 @@ func (a *App) recordInstall(rec InstalledMod) error {
 		mods = append(mods, rec)
 	}
 	return writeInstalled(mods)
-}
-
-// RecordInstalledMod persists an install record from the frontend after a
-// successful install/download. All fields except id are optional metadata.
-func (a *App) RecordInstalledMod(id, name, game, version, loader, minecraft, instanceName, path string) error {
-	id = strings.TrimSpace(id)
-	if id == "" {
-		return fmt.Errorf("id is required")
-	}
-	return a.recordInstall(InstalledMod{
-		ID:           id,
-		Name:         name,
-		Game:         game,
-		Version:      version,
-		Loader:       loader,
-		Minecraft:    minecraft,
-		InstanceName: instanceName,
-		Path:         path,
-	})
 }
 
 // RemoveInstalled deletes a record by id (no error if it wasn't present).
@@ -151,26 +145,18 @@ func (a *App) RemoveInstalled(id string) error {
 // for the given instance name inside instancesRoot. Used to warn before an
 // overwrite. instancesRoot is the user's chosen Minecraft folder.
 func (a *App) InstanceExists(instancesRoot, instanceName string) bool {
-	instanceName = strings.TrimSpace(instanceName)
-	if instancesRoot == "" || instanceName == "" {
+	dir, _, err := resolveInstanceDir(instancesRoot, instanceName)
+	if err != nil {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(instancesRoot, instanceName))
+	info, err := os.Stat(dir)
 	return err == nil && info.IsDir()
 }
 
-// ClearInstalled removes all install records (used for testing / reset).
-func (a *App) ClearInstalled() error {
-	installedStore.Lock()
-	defer installedStore.Unlock()
-	return writeInstalled([]InstalledMod{})
-}
-
 // ReconcileInstalled drops records whose on-disk install location no longer
-// exists (e.g. the user deleted the instance in their launcher). It returns the
-// surviving records. Records with an empty Path are kept, since we have no path
-// to verify against (e.g. older records or plain downloads without a tracked
-// location). Called on app launch so the catalog reflects reality.
+// exists (e.g. the user deleted the instance or mod file). It returns the
+// surviving records. Records with an empty Path, existing regular files or
+// directories, or paths that hit transient stat errors are kept.
 func (a *App) ReconcileInstalled() ([]InstalledMod, error) {
 	installedStore.Lock()
 	defer installedStore.Unlock()
@@ -187,11 +173,11 @@ func (a *App) ReconcileInstalled() ([]InstalledMod, error) {
 			kept = append(kept, m) // nothing to verify; keep it
 			continue
 		}
-		if info, statErr := os.Stat(m.Path); statErr == nil && info.IsDir() {
-			kept = append(kept, m) // still present
-		} else {
-			changed = true // folder gone -> prune
+		if _, statErr := os.Stat(m.Path); errors.Is(statErr, os.ErrNotExist) {
+			changed = true // path gone -> prune
+			continue
 		}
+		kept = append(kept, m)
 	}
 
 	if changed {

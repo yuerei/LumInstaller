@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -44,7 +45,7 @@ func TestDefaultGameFolder_PrefersPrismOverFallbackWhenElyAbsent(t *testing.T) {
 	}
 }
 
-func TestDefaultGameFolder_FallsBackToPrismWhenNeitherExists(t *testing.T) {
+func TestDefaultGameFolder_FallsBackToPrismWithoutCreatingDir(t *testing.T) {
 	tmp := t.TempDir()
 	t.Setenv("APPDATA", tmp)
 
@@ -57,9 +58,15 @@ func TestDefaultGameFolder_FallsBackToPrismWhenNeitherExists(t *testing.T) {
 	if got != want {
 		t.Errorf("expected fallback %q, got %q", want, got)
 	}
-	// Fallback must be created.
-	if info, err := os.Stat(got); err != nil || !info.IsDir() {
-		t.Errorf("fallback folder was not created: %v", err)
+	// Fallback must NOT be created eagerly (otherwise PrismLauncher is falsely detected).
+	if _, err := os.Stat(got); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("fallback folder should not be created eagerly; stat err = %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(tmp, "PrismLauncher")); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("PrismLauncher parent dir should not be created; stat err = %v", err)
+	}
+	if app.IsPrismLauncherInstalled() {
+		t.Errorf("IsPrismLauncherInstalled should stay false after DefaultGameFolder")
 	}
 }
 

@@ -15,7 +15,7 @@ const AppVersion = "2.3.0"
 
 // releasesAPIURL is the GitHub API endpoint for the latest published release
 // of the app repository.
-const releasesAPIURL = "https://api.github.com/repos/yuerei/LumInstaller/releases/latest"
+var releasesAPIURL = "https://api.github.com/repos/yuerei/LumInstaller/releases/latest"
 
 // UpdateInfo describes the result of an update check.
 type UpdateInfo struct {
@@ -57,8 +57,12 @@ type githubRelease struct {
 func (a *App) CheckForUpdate() (UpdateInfo, error) {
 	info := UpdateInfo{Current: AppVersion}
 
-	client := &http.Client{Timeout: 10 * time.Second}
-	req, err := http.NewRequestWithContext(a.ctx, http.MethodGet, releasesAPIURL, nil)
+	if err := requireHTTPS(releasesAPIURL); err != nil {
+		return info, nil
+	}
+
+	client := newHTTPSClient(10 * time.Second)
+	req, err := http.NewRequestWithContext(a.reqCtx(), http.MethodGet, releasesAPIURL, nil)
 	if err != nil {
 		return info, nil
 	}
@@ -96,21 +100,36 @@ func (a *App) CheckForUpdate() (UpdateInfo, error) {
 	info.Notes = rel.Body
 	info.Available = compareSemver(latest, AppVersion) > 0
 
-	// Locate the .exe and its .sha256 sidecar among the release assets.
+	// Index assets by lowercased name so we explicitly pair "<exeName>.sha256"
+	// to the chosen .exe asset (case-insensitively).
+	byName := make(map[string]string, len(rel.Assets))
 	for _, asset := range rel.Assets {
-		name := strings.ToLower(asset.Name)
-		if strings.HasSuffix(name, ".exe.sha256") {
-			info.Sha256URL = asset.BrowserDownloadURL
-		} else if strings.HasSuffix(name, ".exe") {
+		byName[strings.ToLower(asset.Name)] = asset.BrowserDownloadURL
+	}
+	for _, asset := range rel.Assets {
+		lower := strings.ToLower(asset.Name)
+		if !strings.HasSuffix(lower, ".exe") {
+			continue
+		}
+		shaURL := byName[lower+".sha256"]
+		if info.ExeURL == "" || (info.Sha256URL == "" && shaURL != "") {
 			info.ExeURL = asset.BrowserDownloadURL
+			info.Sha256URL = shaURL
+		}
+		if info.Sha256URL != "" {
+			break
 		}
 	}
 	return info, nil
 }
 
-// normalizeVersion strips a leading "v" and surrounding whitespace.
+// normalizeVersion strips a leading "v"/"V" and surrounding whitespace.
 func normalizeVersion(v string) string {
-	return strings.TrimPrefix(strings.TrimSpace(v), "v")
+	v = strings.TrimSpace(v)
+	if strings.HasPrefix(v, "v") || strings.HasPrefix(v, "V") {
+		return v[1:]
+	}
+	return v
 }
 
 // compareSemver compares two dotted numeric versions (e.g. "1.2.0" vs "1.10.3").
@@ -139,7 +158,7 @@ func parseVersionParts(v string) [3]int {
 		v = v[:i]
 	}
 	var out [3]int
-	for i, part := range strings.SplitN(v, ".", 3) {
+	for i, part := range strings.Split(v, ".") {
 		if i > 2 {
 			break
 		}

@@ -2,10 +2,16 @@
 
 package main
 
-import "os/exec"
+import (
+	"context"
+	"os/exec"
+)
 
-// hiddenCommand on non-Windows platforms is a plain exec.Command; there is no
-// console window to hide.
-func hiddenCommand(name string, args ...string) *exec.Cmd {
-	return exec.Command(name, args...)
+// hiddenCommand on non-Windows platforms is a plain exec.CommandContext;
+// there is no console window to hide.
+func hiddenCommand(ctx context.Context, name string, args ...string) *exec.Cmd {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return exec.CommandContext(ctx, name, args...)
 }
