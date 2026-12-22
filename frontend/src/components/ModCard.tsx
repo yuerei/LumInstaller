@@ -22,32 +22,38 @@ import { Progress } from "@/components/ui/progress";
 import { Stat } from "@/components/Stat";
 import { formatSpeed, formatEta, formatBytes } from "@/lib/format";
 import type { DownloadState } from "@/hooks/useDownloads";
-import type { InstalledMod } from "@/hooks/useInstalled";
+import {
+  isInstalledInFolder,
+  type InstalledMod,
+} from "@/hooks/useInstalled";
 import { type Mod, isMinecraftPack, loaderLabel } from "@/data/catalog";
 
 export function ModCard({
   mod,
   state,
   installed,
-  folderSet,
+  folder,
   onInstall,
 }: {
   mod: Mod;
   state?: DownloadState;
   installed?: InstalledMod;
-  folderSet: boolean;
+  folder?: string;
   onInstall: () => void;
 }) {
   const status = state?.status ?? "idle";
   const downloading = status === "downloading";
   const extracting = status === "extracting";
-  const sessionDone = status === "done";
+  const folderSet = Boolean(folder);
+  const sessionDone =
+    status === "done" &&
+    (!state?.folder || isInstalledInFolder(state.folder, folder));
   const error = status === "error";
   const busy = downloading || extracting;
   const isPack = isMinecraftPack(mod);
 
-  // Persisted install state (survives restarts). An update is available when a
-  // record exists but its version differs from the catalog's current version.
+  // Persisted install state scoped to the active game folder. An update is
+  // available when a record exists in this folder with a different version.
   const isInstalled = Boolean(installed) || sessionDone;
   const updateAvailable =
     Boolean(installed) &&
@@ -86,6 +92,12 @@ export function ModCard({
             <Badge tone="brand">
               <RefreshCw className="size-3" />
               Update
+            </Badge>
+          )}
+          {isInstalled && !updateAvailable && !busy && (
+            <Badge tone="brand">
+              <Check className="size-3" />
+              Installed
             </Badge>
           )}
         </div>
@@ -152,7 +164,7 @@ export function ModCard({
         <Button
           className="w-full"
           size="sm"
-          disabled={busy || !folderSet || (isInstalled && !updateAvailable)}
+          disabled={busy || !folderSet}
           variant={isInstalled && !updateAvailable ? "outline" : "brand"}
           onClick={onInstall}
         >
@@ -170,7 +182,7 @@ export function ModCard({
             </>
           ) : isInstalled ? (
             <>
-              <Check className="size-4 mr-1 text-brand" /> Installed
+              <RefreshCw className="size-4 mr-1" /> Reinstall
             </>
           ) : error ? (
             <>

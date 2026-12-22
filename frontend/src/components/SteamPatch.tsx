@@ -17,112 +17,42 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { EventsOn } from "../../wailsjs/runtime/runtime";
 import {
-  ApplySteamPatch,
-  DetectSteamPath,
-  IsSteamRunning,
-  ChooseFolder,
-  CloseSteam,
-  RelaunchAsAdmin,
-} from "../../wailsjs/go/main/App";
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogFooter,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogAction,
+  AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
+import type { SteamPatchState } from "@/hooks/useSteamPatch";
 
-type Status = "idle" | "working" | "done" | "error";
+export function SteamPatch({ steam }: { steam: SteamPatchState }) {
+  const [confirmCloseOpen, setConfirmCloseOpen] = useState(false);
 
-interface SteamProgress {
-  done: boolean;
-  message: string;
-}
-
-export function SteamPatch() {
-  const [steamPath, setSteamPath] = useState("");
-  const [running, setRunning] = useState<boolean | null>(null);
-  const [status, setStatus] = useState<Status>("idle");
-  const [message, setMessage] = useState("");
-  const [error, setError] = useState<string | null>(null);
-  const [needsAdmin, setNeedsAdmin] = useState(false);
-  const [closing, setClosing] = useState(false);
-
-  async function refresh() {
-    try {
-      const [path, isRunning] = await Promise.all([
-        DetectSteamPath(),
-        IsSteamRunning(),
-      ]);
-      setSteamPath((prev) => prev || path);
-      setRunning(isRunning);
-    } catch (e) {
-      console.error("steam detect failed", e);
-    }
-  }
-
-  useEffect(() => {
-    refresh();
-    const off = EventsOn("steam:progress", (p: SteamProgress) => {
-      setMessage(p.message);
-    });
-    return () => off();
-  }, []);
-
-  async function pickFolder() {
-    try {
-      const p = await ChooseFolder();
-      if (p) setSteamPath(p);
-    } catch (e) {
-      console.error("folder pick failed", e);
-    }
-  }
-
-  async function apply() {
-    setStatus("working");
-    setError(null);
-    setNeedsAdmin(false);
-    setMessage("Starting…");
-    try {
-      await ApplySteamPatch(steamPath);
-      setStatus("done");
-    } catch (e) {
-      const msg = String(e instanceof Error ? e.message : e);
-      if (msg.includes("NEEDS_ADMIN")) {
-        setNeedsAdmin(true);
-        setError("Administrator rights are required to patch Steam.");
-      } else {
-        setError(msg);
-      }
-      setStatus("error");
-    } finally {
-      // Re-check running state after the attempt.
-      try {
-        setRunning(await IsSteamRunning());
-      } catch {
-        /* ignore */
-      }
-    }
-  }
-
-  async function closeSteam() {
-    setClosing(true);
-    try {
-      await CloseSteam();
-      setRunning(await IsSteamRunning());
-    } catch (e) {
-      console.error("close steam failed", e);
-    } finally {
-      setClosing(false);
-    }
-  }
-
-  async function restartAsAdmin() {
-    try {
-      await RelaunchAsAdmin();
-      // On success the app quits and relaunches elevated; nothing more to do.
-    } catch (e) {
-      setError(String(e instanceof Error ? e.message : e));
-    }
-  }
+  const {
+    steamPath,
+    running,
+    status,
+    message,
+    error,
+    needsAdmin,
+    closing,
+    refresh,
+    pickFolder,
+    apply,
+    closeSteam,
+    restartAsAdmin,
+  } = steam;
 
   const working = status === "working";
   const done = status === "done";
+
+  useEffect(() => {
+    refresh();
+  }, [refresh]);
 
   return (
     <div className="max-w-2xl space-y-4">
@@ -153,6 +83,7 @@ export function SteamPatch() {
                 variant="outline"
                 size="sm"
                 onClick={pickFolder}
+                disabled={working}
                 className="shrink-0"
               >
                 <FolderOpen className="size-4 mr-1" />
@@ -177,8 +108,8 @@ export function SteamPatch() {
                 <Button
                   variant="outline"
                   size="xs"
-                  onClick={closeSteam}
-                  disabled={closing}
+                  onClick={() => setConfirmCloseOpen(true)}
+                  disabled={closing || working}
                 >
                   {closing ? (
                     <Loader2 className="size-3.5 mr-1 animate-spin" />
@@ -189,6 +120,7 @@ export function SteamPatch() {
                   variant="ghost"
                   size="icon-xs"
                   onClick={refresh}
+                  disabled={working || closing}
                   title="Re-check"
                 >
                   <RefreshCw className="size-3.5" />
@@ -216,11 +148,11 @@ export function SteamPatch() {
             </p>
           )}
 
-          {status === "error" && (
+          {error && (
             <div className="rounded-lg border border-red-400/30 bg-red-400/10 px-3 py-2 space-y-2">
               <p className="flex items-start gap-1.5 text-xs text-red-400">
                 <AlertCircle className="size-3.5 shrink-0 mt-0.5" />
-                {error ?? "Patch failed"}
+                {error}
               </p>
               {needsAdmin && (
                 <Button
@@ -239,7 +171,7 @@ export function SteamPatch() {
           <Button
             className="w-full"
             size="sm"
-            disabled={working || done || running !== false}
+            disabled={working || done || running !== false || !steamPath}
             variant={done ? "outline" : "brand"}
             onClick={apply}
           >
@@ -259,6 +191,31 @@ export function SteamPatch() {
           </Button>
         </CardContent>
       </Card>
+
+      <AlertDialog open={confirmCloseOpen} onOpenChange={setConfirmCloseOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Force-close Steam?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will force-close Steam and any running Steam games. Unsaved
+              progress in running games may be lost. Continue?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setConfirmCloseOpen(false)}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmCloseOpen(false);
+                closeSteam();
+              }}
+            >
+              Force close Steam
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

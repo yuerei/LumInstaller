@@ -18,10 +18,6 @@ export function ChooseFolder() {
   return window['go']['main']['App']['ChooseFolder']();
 }
 
-export function ClearInstalled() {
-  return window['go']['main']['App']['ClearInstalled']();
-}
-
 export function CloseSteam() {
   return window['go']['main']['App']['CloseSteam']();
 }
@@ -52,10 +48,6 @@ export function InstallMinecraftPack(arg1, arg2, arg3, arg4, arg5, arg6) {
 
 export function InstanceExists(arg1, arg2) {
   return window['go']['main']['App']['InstanceExists'](arg1, arg2);
-}
-
-export function IsElevated() {
-  return window['go']['main']['App']['IsElevated']();
 }
 
 export function IsPrismLauncherInstalled() {

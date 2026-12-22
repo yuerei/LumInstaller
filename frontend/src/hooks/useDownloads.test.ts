@@ -1,0 +1,286 @@
+import { describe, it, expect, vi } from "vitest";
+import {
+  applyDownloadProgress,
+  applyInstallProgress,
+  runModInstall,
+  type DownloadState,
+} from "./useDownloads";
+import type { Mod } from "@/data/catalog";
+import type { InstalledMod } from "./useInstalled";
+
+const plainMod: Mod = {
+  id: "gtav-menu",
+  name: "Menu",
+  game: "GTA V",
+  description: "Mod menu",
+  size: 2048,
+  filename: "menu.zip",
+  url: "https://example.com/menu.zip",
+  version: "1.0.0",
+};
+
+const packMod: Mod = {
+  id: "mc-pack",
+  name: "Cool Pack",
+  game: "Minecraft",
+  description: "Pack",
+  size: 4096,
+  filename: "pack.zip",
+  url: "https://example.com/pack.zip",
+  version: "2.0.0",
+  minecraft: "1.20.1",
+  loader: "fabric",
+  fabric: "0.16.9",
+};
+
+describe("applyDownloadProgress", () => {
+  it("keeps status as downloading even when done: true arrives", () => {
+    const prev: Record<string, DownloadState> = {
+      "mc-pack": {
+        status: "downloading",
+        percent: 50,
+        downloaded: 500,
+        total: 1000,
+        speedBps: 100,
+        etaSeconds: 5,
+        folder: "C:\\Instances",
+      },
+    };
+    const next = applyDownloadProgress(prev, {
+      modId: "mc-pack",
+      downloaded: 1000,
+      total: 1000,
+      percent: 100,
+      speedBps: 200,
+      etaSeconds: 0,
+      done: true,
+    });
+    expect(next["mc-pack"].status).toBe("downloading");
+    expect(next["mc-pack"].percent).toBe(100);
+    expect(next["mc-pack"].folder).toBe("C:\\Instances");
+  });
+
+  it("ignores late events after error, extracting, done, or unknown modId", () => {
+    const errState: Record<string, DownloadState> = {
+      a: {
+        status: "error",
+        percent: 10,
+        downloaded: 100,
+        total: 1000,
+        speedBps: 0,
+        etaSeconds: 0,
+        error: "network failed",
+      },
+      b: {
+        status: "extracting",
+        percent: 25,
+        downloaded: 1000,
+        total: 1000,
+        speedBps: 0,
+        etaSeconds: 0,
+      },
+      c: {
+        status: "done",
+        percent: 100,
+        downloaded: 1000,
+        total: 1000,
+        speedBps: 0,
+        etaSeconds: 0,
+      },
+    };
+    for (const modId of ["a", "b", "c", "steam-patch"]) {
+      const next = applyDownloadProgress(errState, {
+        modId,
+        downloaded: 500,
+        total: 1000,
+        percent: 50,
+        speedBps: 100,
+        etaSeconds: 5,
+        done: false,
+      });
+      expect(next).toBe(errState);
+    }
+  });
+});
+
+describe("applyInstallProgress", () => {
+  it("applies only while extracting and keeps status as extracting on done: true", () => {
+    const prev: Record<string, DownloadState> = {
+      "mc-pack": {
+        status: "extracting",
+        percent: 0,
+        downloaded: 1000,
+        total: 1000,
+        speedBps: 0,
+        etaSeconds: 0,
+      },
+    };
+    const next = applyInstallProgress(prev, {
+      modId: "mc-pack",
+      extracted: 10,
+      total: 10,
+      percent: 100,
+      done: true,
+      message: "Done",
+    });
+    expect(next["mc-pack"].status).toBe("extracting");
+    expect(next["mc-pack"].percent).toBe(100);
+    expect(next["mc-pack"].message).toBe("Done");
+  });
+
+  it("ignores late install events after error or for unknown modIds", () => {
+    const prev: Record<string, DownloadState> = {
+      "mc-pack": {
+        status: "error",
+        percent: 30,
+        downloaded: 1000,
+        total: 1000,
+        speedBps: 0,
+        etaSeconds: 0,
+        error: "corrupt zip",
+      },
+    };
+    expect(
+      applyInstallProgress(prev, {
+        modId: "mc-pack",
+        extracted: 5,
+        total: 10,
+        percent: 50,
+        done: false,
+        message: "Extracting…",
+      }),
+    ).toBe(prev);
+    expect(
+      applyInstallProgress(prev, {
+        modId: "steam",
+        extracted: 1,
+        total: 1,
+        percent: 100,
+        done: true,
+        message: "Steam",
+      }),
+    ).toBe(prev);
+  });
+});
+
+describe("runModInstall", () => {
+  it("records actual zipPath for plain mods and prevents concurrent double-start", async () => {
+    let state: Record<string, DownloadState> = {};
+    const inFlight = new Set<string>();
+    let resolveDownload!: (path: string) => void;
+    const download = vi.fn(
+      () => new Promise<string>((r) => (resolveDownload = r)),
+    );
+    const installMinecraftPack = vi.fn();
+    const recordInstalledMod = vi.fn(async () => {});
+    const onInstalled = vi.fn<(rec: InstalledMod) => void>();
+
+    const deps = {
+      inFlight,
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      download,
+      installMinecraftPack,
+      recordInstalledMod,
+    };
+
+    const first = runModInstall(plainMod, "C:\\Mods\\GTAV", deps, onInstalled);
+    const second = runModInstall(plainMod, "C:\\Mods\\GTAV", deps, onInstalled);
+
+    expect(await second).toBe(false);
+    expect(download).toHaveBeenCalledTimes(1);
+    expect(state[plainMod.id].status).toBe("downloading");
+
+    resolveDownload("C:\\Mods\\GTAV\\menu.zip");
+    expect(await first).toBe(true);
+
+    expect(installMinecraftPack).not.toHaveBeenCalled();
+    expect(recordInstalledMod).toHaveBeenCalledWith(
+      "gtav-menu",
+      "Menu",
+      "GTA V",
+      "1.0.0",
+      "",
+      "",
+      "",
+      "C:\\Mods\\GTAV\\menu.zip",
+    );
+    expect(onInstalled).toHaveBeenCalledWith(
+      expect.objectContaining({ path: "C:\\Mods\\GTAV\\menu.zip" }),
+    );
+    expect(state[plainMod.id].status).toBe("done");
+    expect(inFlight.size).toBe(0);
+  });
+
+  it("uses mod.name fallback for instanceName and records instanceDir for Minecraft packs", async () => {
+    let state: Record<string, DownloadState> = {};
+    const statuses: string[] = [];
+    const deps = {
+      inFlight: new Set<string>(),
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+        statuses.push(state[packMod.id].status);
+      },
+      download: vi.fn(async () => "C:\\Prism\\instances\\pack.zip"),
+      installMinecraftPack: vi.fn(async () => "C:\\Prism\\instances\\Cool Pack"),
+      recordInstalledMod: vi.fn(async () => {}),
+    };
+
+    const ok = await runModInstall(packMod, "C:\\Prism\\instances", deps);
+    expect(ok).toBe(true);
+    expect(statuses).toEqual(["downloading", "extracting", "done"]);
+    expect(deps.installMinecraftPack).toHaveBeenCalledWith(
+      "mc-pack",
+      "C:\\Prism\\instances\\pack.zip",
+      "Cool Pack",
+      "1.20.1",
+      "fabric",
+      "0.16.9",
+    );
+    expect(deps.recordInstalledMod).toHaveBeenCalledWith(
+      "mc-pack",
+      "Cool Pack",
+      "Minecraft",
+      "2.0.0",
+      "fabric",
+      "1.20.1",
+      "Cool Pack",
+      "C:\\Prism\\instances\\Cool Pack",
+    );
+  });
+
+  it("sets error state and clears inFlight on failure so retry works", async () => {
+    let state: Record<string, DownloadState> = {};
+    const inFlight = new Set<string>();
+    const deps = {
+      inFlight,
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      download: vi.fn(async () => {
+        throw new Error("disk full");
+      }),
+      installMinecraftPack: vi.fn(),
+      recordInstalledMod: vi.fn(),
+    };
+
+    const ok = await runModInstall(plainMod, "C:\\Mods", deps);
+    expect(ok).toBe(false);
+    expect(state[plainMod.id].status).toBe("error");
+    expect(state[plainMod.id].error).toBe("disk full");
+    expect(inFlight.size).toBe(0);
+  });
+});

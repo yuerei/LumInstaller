@@ -1,22 +1,15 @@
-import { useEffect, useState, useCallback } from "react";
+import { useEffect, useState, useCallback, useRef } from "react";
 import {
   CheckForUpdate,
   Version,
   ApplyAppUpdate,
 } from "../../wailsjs/go/main/App";
+import type { main } from "../../wailsjs/go/models";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
 
-export interface UpdateInfo {
-  available: boolean;
-  current: string;
-  latest: string;
-  url: string;
-  notes: string;
-  exeUrl: string;
-  sha256Url: string;
-}
+export type UpdateInfo = main.UpdateInfo;
 
-interface AppUpdateProgress {
+export interface AppUpdateProgress {
   percent: number;
   done: boolean;
   message: string;
@@ -31,6 +24,7 @@ export function useUpdate() {
   const [status, setStatus] = useState<UpdateStatus>("idle");
   const [progress, setProgress] = useState<AppUpdateProgress | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const applyingRef = useRef(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -42,7 +36,7 @@ export function useUpdate() {
         /* non-fatal */
       }
       try {
-        const info = (await CheckForUpdate()) as UpdateInfo;
+        const info = await CheckForUpdate();
         if (!cancelled && info?.available) setUpdate(info);
       } catch {
         // Update checks are best-effort; silently ignore failures.
@@ -62,13 +56,15 @@ export function useUpdate() {
   // Download + verify + swap + relaunch. On success the app quits (the helper
   // relaunches the new version), so this promise typically doesn't resolve.
   const applyUpdate = useCallback(async () => {
-    if (!update?.exeUrl) return;
+    if (applyingRef.current || !update?.exeUrl || !update?.sha256Url) return;
+    applyingRef.current = true;
     setStatus("updating");
     setError(null);
     setProgress({ percent: 0, done: false, message: "Starting…" });
     try {
       await ApplyAppUpdate(update.exeUrl, update.sha256Url);
     } catch (e) {
+      applyingRef.current = false;
       setError(String(e instanceof Error ? e.message : e));
       setStatus("error");
     }
@@ -82,6 +78,6 @@ export function useUpdate() {
     progress,
     error,
     applyUpdate,
-    canSelfUpdate: Boolean(update?.exeUrl),
+    canSelfUpdate: Boolean(update?.exeUrl && update?.sha256Url),
   };
 }

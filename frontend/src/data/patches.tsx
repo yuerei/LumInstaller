@@ -1,5 +1,6 @@
 import { lazy, type ComponentType, type ReactNode } from "react";
 import { Blocks, Gamepad2 } from "lucide-react";
+import type { SteamPatchState } from "@/hooks/useSteamPatch";
 
 // Patch pages are lazy-loaded: they're behind the Patch tab and pull in the
 // dialog/base-ui weight, so they shouldn't be in the initial bundle.
@@ -12,6 +13,10 @@ const SteamPatch = lazy(() =>
   import("@/components/SteamPatch").then((m) => ({ default: m.SteamPatch })),
 );
 
+export interface PatchPageProps {
+  steam: SteamPatchState;
+}
+
 export interface PatchDef {
   /** Stable id used for routing/selection. */
   id: string;
@@ -22,7 +27,7 @@ export interface PatchDef {
   /** Icon shown on the patch card. */
   icon: ReactNode;
   /** The page component rendered when this patch is opened. */
-  page: ComponentType;
+  page: ComponentType<PatchPageProps>;
 }
 
 // Add new patches here — each becomes a card on the Patch tab with its own page.

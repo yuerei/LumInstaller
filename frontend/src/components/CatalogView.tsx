@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useRef } from "react";
 import {
   Gamepad2,
   Package,
@@ -7,7 +7,7 @@ import {
   Loader2,
   RefreshCw,
 } from "lucide-react";
-import { GameCard } from "@/components/GameCard";
+import { NavCard } from "@/components/NavCard";
 import { ModCard } from "@/components/ModCard";
 import { EmptyState } from "@/components/EmptyState";
 import { Button } from "@/components/ui/button";
@@ -21,8 +21,11 @@ import {
   AlertDialogAction,
   AlertDialogCancel,
 } from "@/components/ui/alert-dialog";
-import { useDownloads } from "@/hooks/useDownloads";
-import { useInstalled } from "@/hooks/useInstalled";
+import type { DownloadState } from "@/hooks/useDownloads";
+import {
+  isInstalledInFolder,
+  type InstalledMod,
+} from "@/hooks/useInstalled";
 import { type Catalog, type Mod, isMinecraftPack } from "@/data/catalog";
 import { InstanceExists } from "../../wailsjs/go/main/App";
 
@@ -32,18 +35,28 @@ export function CatalogView({
   error,
   onReload,
   folders,
+  downloads,
+  onStartDownload,
+  installed,
+  onMarkInstalled,
 }: {
   catalog: Catalog;
   status: "loading" | "ready" | "error";
   error: string | null;
   onReload: () => void;
   folders: Record<string, string>;
+  downloads: Record<string, DownloadState>;
+  onStartDownload: (
+    mod: Mod,
+    destFolder: string,
+    onInstalled?: (rec: InstalledMod) => void,
+  ) => Promise<boolean>;
+  installed: Record<string, InstalledMod>;
+  onMarkInstalled: (rec: InstalledMod) => void;
 }) {
   const [selectedGame, setSelectedGame] = useState<string | null>(null);
   const [confirmMod, setConfirmMod] = useState<Mod | null>(null);
-
-  const { downloads, start } = useDownloads();
-  const { installed, markInstalled } = useInstalled();
+  const inFlightCheckRef = useRef<Set<string>>(new Set());
 
   const grouped = useMemo(() => {
     const groups: Record<string, Mod[]> = {};
@@ -52,15 +65,26 @@ export function CatalogView({
   }, [catalog]);
 
   const runInstall = useCallback(
-    (mod: Mod) => start(mod, folders[mod.game], markInstalled),
-    [start, folders, markInstalled],
+    (mod: Mod) => onStartDownload(mod, folders[mod.game], onMarkInstalled),
+    [onStartDownload, folders, onMarkInstalled],
   );
 
   // Warn before overwriting an existing Minecraft instance folder.
   const installMod = useCallback(
     async (mod: Mod) => {
       const dest = folders[mod.game];
-      if (dest && isMinecraftPack(mod)) {
+      const curStatus = downloads[mod.id]?.status;
+      if (
+        !dest ||
+        inFlightCheckRef.current.has(mod.id) ||
+        curStatus === "downloading" ||
+        curStatus === "extracting"
+      ) {
+        return;
+      }
+
+      if (isMinecraftPack(mod)) {
+        inFlightCheckRef.current.add(mod.id);
         try {
           if (await InstanceExists(dest, mod.instanceName || mod.name)) {
             setConfirmMod(mod);
@@ -68,11 +92,13 @@ export function CatalogView({
           }
         } catch (e) {
           console.error("instance check failed", e);
+        } finally {
+          inFlightCheckRef.current.delete(mod.id);
         }
       }
       runInstall(mod);
     },
-    [folders, runInstall],
+    [folders, downloads, runInstall],
   );
 
   let body: React.ReactNode;
@@ -112,10 +138,16 @@ export function CatalogView({
     body = (
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {Object.entries(grouped).map(([game, mods]) => (
-          <GameCard
+          <NavCard
             key={game}
-            game={game}
-            count={mods.length}
+            title={game}
+            icon={<Gamepad2 className="size-6" />}
+            description={
+              <span className="flex items-center gap-1">
+                <Package className="size-3.5" />
+                {mods.length} {mods.length === 1 ? "item" : "items"}
+              </span>
+            }
             onClick={() => setSelectedGame(game)}
           />
         ))}
@@ -143,16 +175,23 @@ export function CatalogView({
         </div>
 
         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-          {mods.map((mod) => (
-            <ModCard
-              key={mod.id}
-              mod={mod}
-              state={downloads[mod.id]}
-              installed={installed[mod.id]}
-              folderSet={Boolean(folders[mod.game])}
-              onInstall={() => installMod(mod)}
-            />
-          ))}
+          {mods.map((mod) => {
+            const folder = folders[mod.game];
+            const rec = installed[mod.id];
+            const scopedInstalled = isInstalledInFolder(rec?.path, folder)
+              ? rec
+              : undefined;
+            return (
+              <ModCard
+                key={mod.id}
+                mod={mod}
+                state={downloads[mod.id]}
+                installed={scopedInstalled}
+                folder={folder}
+                onInstall={() => installMod(mod)}
+              />
+            );
+          })}
         </div>
       </div>
     );

@@ -1,38 +1,25 @@
-import { useEffect, useState } from "react";
+import { useEffect } from "react";
 import { Folder, FolderOpen, Check, Sparkles } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { ChooseFolder, DefaultGameFolder } from "../../wailsjs/go/main/App";
+import { ChooseFolder } from "../../wailsjs/go/main/App";
 
 export function SettingsPanel({
   games,
   folders,
+  defaults,
+  onEnsureDefaults,
   onSetFolder,
 }: {
   games: string[];
   folders: Record<string, string>;
+  defaults: Record<string, string>;
+  onEnsureDefaults: (games: string[]) => Promise<void>;
   onSetFolder: (game: string, path: string) => void;
 }) {
-  // Resolve the known default folder per game (empty string = no default).
-  const [defaults, setDefaults] = useState<Record<string, string>>({});
-
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      const next: Record<string, string> = {};
-      for (const game of games) {
-        try {
-          next[game] = await DefaultGameFolder(game);
-        } catch {
-          next[game] = "";
-        }
-      }
-      if (!cancelled) setDefaults(next);
-    })();
-    return () => {
-      cancelled = true;
-    };
-  }, [games]);
+    onEnsureDefaults(games);
+  }, [games, onEnsureDefaults]);
 
   async function pick(game: string) {
     try {
@@ -40,15 +27,6 @@ export function SettingsPanel({
       if (path) onSetFolder(game, path);
     } catch (e) {
       console.error("folder pick failed", e);
-    }
-  }
-
-  async function useDefault(game: string) {
-    try {
-      const def = await DefaultGameFolder(game);
-      if (def) onSetFolder(game, def);
-    } catch (e) {
-      console.error("default folder failed", e);
     }
   }
 
@@ -94,7 +72,7 @@ export function SettingsPanel({
                   <Button
                     variant="ghost"
                     size="sm"
-                    onClick={() => useDefault(game)}
+                    onClick={() => onSetFolder(game, def)}
                     title={`Use default: ${def}`}
                   >
                     <Sparkles className="size-4 mr-1" />

@@ -11,8 +11,6 @@ export interface Mod {
   /** Preferred output filename for the download. */
   filename: string;
   url: string;
-  /** Lowercase hex SHA-256 of the file, for integrity verification. */
-  sha256?: string;
   /** Mod version string, e.g. "2.9.3". */
   version?: string;
 

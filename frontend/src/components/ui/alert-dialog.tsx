@@ -6,10 +6,6 @@ function AlertDialog(props: AlertDialogPrimitive.Root.Props) {
   return <AlertDialogPrimitive.Root {...props} />
 }
 
-function AlertDialogTrigger(props: AlertDialogPrimitive.Trigger.Props) {
-  return <AlertDialogPrimitive.Trigger {...props} />
-}
-
 function AlertDialogContent({
   className,
   children,
@@ -98,7 +94,6 @@ function AlertDialogCancel({
 
 export {
   AlertDialog,
-  AlertDialogTrigger,
   AlertDialogContent,
   AlertDialogHeader,
   AlertDialogFooter,

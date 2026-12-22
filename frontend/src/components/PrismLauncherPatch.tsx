@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, useRef } from "react";
 import {
   Download as DownloadIcon,
   ExternalLink,
@@ -16,6 +16,16 @@ import {
   CardDescription,
 } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
+import {
+  AlertDialog,
+  AlertDialogContent,
+  AlertDialogHeader,
+  AlertDialogFooter,
+  AlertDialogTitle,
+  AlertDialogDescription,
+  AlertDialogAction,
+  AlertDialogCancel,
+} from "@/components/ui/alert-dialog";
 import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
 import {
   IsPrismLauncherInstalled,
@@ -32,6 +42,8 @@ export function PrismLauncherPatch() {
   const [username, setUsername] = useState("");
   const [status, setStatus] = useState<PatchStatus>("idle");
   const [error, setError] = useState<string | null>(null);
+  const [confirmOpen, setConfirmOpen] = useState(false);
+  const patchingRef = useRef(false);
 
   async function checkInstalled() {
     try {
@@ -44,12 +56,25 @@ export function PrismLauncherPatch() {
   }
 
   useEffect(() => {
-    checkInstalled();
+    let cancelled = false;
+    (async () => {
+      try {
+        const result = await IsPrismLauncherInstalled();
+        if (!cancelled) setInstalled(result);
+      } catch (e) {
+        console.error("prism check failed", e);
+        if (!cancelled) setInstalled(false);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   async function patch() {
     const name = username.trim();
-    if (!name) return;
+    if (!name || patchingRef.current) return;
+    patchingRef.current = true;
     setStatus("patching");
     setError(null);
     try {
@@ -57,8 +82,10 @@ export function PrismLauncherPatch() {
       setStatus("done");
     } catch (e) {
       console.error("patch failed", e);
-      setError(String(e));
+      setError(String(e instanceof Error ? e.message : e));
       setStatus("error");
+    } finally {
+      patchingRef.current = false;
     }
   }
 
@@ -109,6 +136,7 @@ export function PrismLauncherPatch() {
                 variant="ghost"
                 size="sm"
                 onClick={checkInstalled}
+                disabled={patching}
                 title="Re-check installation"
               >
                 <RefreshCw className="size-4" />
@@ -159,12 +187,14 @@ export function PrismLauncherPatch() {
                 id="prism-username"
                 type="text"
                 value={username}
+                disabled={patching}
                 onChange={(e) => {
+                  if (patching) return;
                   setUsername(e.target.value);
                   if (status !== "idle") setStatus("idle");
                 }}
                 placeholder="YOUR-NICKNAME"
-                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-brand focus-visible:ring-3 focus-visible:ring-brand/30"
+                className="w-full rounded-lg border border-border bg-background px-3 py-2 text-sm outline-none transition-colors focus-visible:border-brand focus-visible:ring-3 focus-visible:ring-brand/30 disabled:opacity-50"
               />
             </div>
 
@@ -187,7 +217,7 @@ export function PrismLauncherPatch() {
               size="sm"
               disabled={patching || username.trim() === ""}
               variant={done ? "outline" : "brand"}
-              onClick={patch}
+              onClick={() => setConfirmOpen(true)}
             >
               {patching ? (
                 <>
@@ -206,6 +236,42 @@ export function PrismLauncherPatch() {
           </CardContent>
         </Card>
       )}
+
+      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Patch PrismLauncher accounts?</AlertDialogTitle>
+            <AlertDialogDescription>
+              This will update{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-xs text-foreground">
+                %appdata%\PrismLauncher\accounts.json
+              </code>{" "}
+              for{" "}
+              <span className="font-medium text-foreground">
+                {username.trim()}
+              </span>
+              . Any existing file will be backed up to{" "}
+              <code className="rounded bg-muted px-1 py-0.5 text-xs text-foreground">
+                accounts.json.bak
+              </code>{" "}
+              first. Continue?
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel onClick={() => setConfirmOpen(false)}>
+              Cancel
+            </AlertDialogCancel>
+            <AlertDialogAction
+              onClick={() => {
+                setConfirmOpen(false);
+                patch();
+              }}
+            >
+              Patch
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }

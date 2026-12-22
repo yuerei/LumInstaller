@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { FetchCatalog } from "../../wailsjs/go/main/App";
 import {
   type Catalog,
@@ -9,8 +9,10 @@ import {
 
 type Status = "loading" | "ready" | "error";
 
-function isMod(value: unknown): value is Mod {
-  if (typeof value !== "object" || value === null) return false;
+function isModRecord(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) {
+    return false;
+  }
   const m = value as Record<string, unknown>;
   return (
     typeof m.id === "string" &&
@@ -20,9 +22,13 @@ function isMod(value: unknown): value is Mod {
   );
 }
 
-function parseCatalog(raw: string): Catalog {
+function optString(value: unknown): string | undefined {
+  return typeof value === "string" ? value : undefined;
+}
+
+export function parseCatalog(raw: string): Catalog {
   const data = JSON.parse(raw) as unknown;
-  if (typeof data !== "object" || data === null) {
+  if (typeof data !== "object" || data === null || Array.isArray(data)) {
     throw new Error("Catalog root is not an object");
   }
   const obj = data as Record<string, unknown>;
@@ -36,17 +42,31 @@ function parseCatalog(raw: string): Catalog {
     throw new Error("Catalog has no mods array");
   }
 
-  // Keep only well-formed entries, normalizing optional fields.
-  const mods: Mod[] = obj.mods.filter(isMod).map((m) => ({
-    ...m,
-    description: m.description ?? "",
-    size: typeof m.size === "number" ? m.size : 0,
-    filename: m.filename ?? "",
+  // Keep only well-formed entries, strictly validating every field type so
+  // malformed JSON cannot crash isMinecraftPack or React rendering.
+  const mods: Mod[] = obj.mods.filter(isModRecord).map((m) => ({
+    id: m.id as string,
+    name: m.name as string,
+    game: m.game as string,
+    url: m.url as string,
+    description: typeof m.description === "string" ? m.description : "",
+    size:
+      typeof m.size === "number" && Number.isFinite(m.size) && m.size >= 0
+        ? m.size
+        : 0,
+    filename: typeof m.filename === "string" ? m.filename : "",
+    version: optString(m.version),
+    minecraft: optString(m.minecraft),
+    loader:
+      m.loader === "forge" || m.loader === "fabric" ? m.loader : undefined,
+    forge: optString(m.forge),
+    fabric: optString(m.fabric),
+    instanceName: optString(m.instanceName),
   }));
 
   return {
     version: obj.version,
-    updatedAt: typeof obj.updatedAt === "string" ? obj.updatedAt : undefined,
+    updatedAt: optString(obj.updatedAt),
     mods,
   };
 }
@@ -55,15 +75,19 @@ export function useCatalog() {
   const [catalog, setCatalog] = useState<Catalog>(fallbackCatalog);
   const [status, setStatus] = useState<Status>("loading");
   const [error, setError] = useState<string | null>(null);
+  const reqIdRef = useRef(0);
 
   const load = useCallback(async () => {
+    const reqId = ++reqIdRef.current;
     setStatus("loading");
     setError(null);
     try {
       const raw = await FetchCatalog();
+      if (reqId !== reqIdRef.current) return;
       setCatalog(parseCatalog(raw));
       setStatus("ready");
     } catch (e) {
+      if (reqId !== reqIdRef.current) return;
       console.error("catalog load failed", e);
       setError(String(e instanceof Error ? e.message : e));
       setCatalog(fallbackCatalog);
@@ -73,6 +97,9 @@ export function useCatalog() {
 
   useEffect(() => {
     load();
+    return () => {
+      reqIdRef.current++;
+    };
   }, [load]);
 
   return { catalog, status, error, reload: load };

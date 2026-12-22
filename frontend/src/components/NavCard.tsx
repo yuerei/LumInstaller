@@ -2,14 +2,14 @@ import { ChevronRight } from "lucide-react";
 import type { ReactNode } from "react";
 import { Card, CardContent } from "@/components/ui/card";
 
-export function PatchCard({
+export function NavCard({
   title,
   description,
   icon,
   onClick,
 }: {
   title: string;
-  description: string;
+  description: ReactNode;
   icon: ReactNode;
   onClick: () => void;
 }) {
@@ -24,9 +24,9 @@ export function PatchCard({
         </div>
         <div className="flex-1 min-w-0">
           <h3 className="font-semibold truncate">{title}</h3>
-          <p className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
+          <div className="text-xs text-muted-foreground mt-0.5 line-clamp-2">
             {description}
-          </p>
+          </div>
         </div>
         <ChevronRight className="size-5 text-muted-foreground group-hover:text-brand transition-colors shrink-0" />
       </CardContent>

@@ -10,8 +10,6 @@ export function CheckForUpdate():Promise<main.UpdateInfo>;
 
 export function ChooseFolder():Promise<string>;
 
-export function ClearInstalled():Promise<void>;
-
 export function CloseSteam():Promise<void>;
 
 export function DefaultGameFolder(arg1:string):Promise<string>;
@@ -27,8 +25,6 @@ export function GetInstalledMods():Promise<Array<main.InstalledMod>>;
 export function InstallMinecraftPack(arg1:string,arg2:string,arg3:string,arg4:string,arg5:string,arg6:string):Promise<string>;
 
 export function InstanceExists(arg1:string,arg2:string):Promise<boolean>;
-
-export function IsElevated():Promise<boolean>;
 
 export function IsPrismLauncherInstalled():Promise<boolean>;
 

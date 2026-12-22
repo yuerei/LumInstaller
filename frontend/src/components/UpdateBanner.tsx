@@ -9,13 +9,11 @@ import {
 import { Button } from "@/components/ui/button";
 import { Progress } from "@/components/ui/progress";
 import { BrowserOpenURL } from "../../wailsjs/runtime/runtime";
-import type { UpdateInfo, UpdateStatus } from "@/hooks/useUpdate";
-
-interface AppUpdateProgress {
-  percent: number;
-  done: boolean;
-  message: string;
-}
+import type {
+  AppUpdateProgress,
+  UpdateInfo,
+  UpdateStatus,
+} from "@/hooks/useUpdate";
 
 export function UpdateBanner({
   update,
@@ -35,6 +33,7 @@ export function UpdateBanner({
   onDismiss: () => void;
 }) {
   const updating = status === "updating";
+  const safeReleaseUrl = update.url.startsWith("https://") ? update.url : null;
 
   return (
     <div className="border-b border-brand/30 bg-brand/10 px-8 py-2.5">
@@ -64,15 +63,17 @@ export function UpdateBanner({
           </Button>
         )}
 
-        <Button
-          variant={canSelfUpdate ? "outline" : "brand"}
-          size="sm"
-          onClick={() => update.url && BrowserOpenURL(update.url)}
-          disabled={updating}
-        >
-          <ExternalLink className="size-4 mr-1" />
-          View release
-        </Button>
+        {safeReleaseUrl && (
+          <Button
+            variant={canSelfUpdate ? "outline" : "brand"}
+            size="sm"
+            onClick={() => BrowserOpenURL(safeReleaseUrl)}
+            disabled={updating}
+          >
+            <ExternalLink className="size-4 mr-1" />
+            View release
+          </Button>
+        )}
 
         {!updating && (
           <Button

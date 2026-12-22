@@ -8,6 +8,9 @@ import { UpdateBanner } from "@/components/UpdateBanner";
 import { useGameFolders } from "@/hooks/useGameFolders";
 import { useCatalog } from "@/hooks/useCatalog";
 import { useUpdate } from "@/hooks/useUpdate";
+import { useDownloads } from "@/hooks/useDownloads";
+import { useInstalled } from "@/hooks/useInstalled";
+import { useSteamPatch } from "@/hooks/useSteamPatch";
 
 import { patches } from "@/data/patches";
 
@@ -27,7 +30,12 @@ function App() {
     [catalog],
   );
 
-  const { folders, setFolder } = useGameFolders(gameList);
+  const { folders, defaults, setFolder, ensureDefaults } =
+    useGameFolders(gameList);
+  const { downloads, start: startDownload } = useDownloads();
+  const { installed, markInstalled } = useInstalled();
+  const steamPatch = useSteamPatch();
+
   const {
     version,
     update,
@@ -89,11 +97,16 @@ function App() {
               error={catalogError}
               onReload={reloadCatalog}
               folders={folders}
+              downloads={downloads}
+              onStartDownload={startDownload}
+              installed={installed}
+              onMarkInstalled={markInstalled}
             />
           )}
           {active === "patch" && (
             <PatchView
               activePatch={activePatch}
+              steam={steamPatch}
               onSelect={setSelectedPatch}
               onBack={() => setSelectedPatch(null)}
             />
@@ -102,6 +115,8 @@ function App() {
             <SettingsPanel
               games={gameList}
               folders={folders}
+              defaults={defaults}
+              onEnsureDefaults={ensureDefaults}
               onSetFolder={setFolder}
             />
           )}

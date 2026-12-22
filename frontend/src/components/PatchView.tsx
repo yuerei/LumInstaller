@@ -1,14 +1,17 @@
 import { Suspense } from "react";
 import { ChevronLeft, Loader2 } from "lucide-react";
-import { PatchCard } from "@/components/PatchCard";
+import { NavCard } from "@/components/NavCard";
 import { patches, type PatchDef } from "@/data/patches";
+import type { SteamPatchState } from "@/hooks/useSteamPatch";
 
 export function PatchView({
   activePatch,
+  steam,
   onSelect,
   onBack,
 }: {
   activePatch: PatchDef | null;
+  steam: SteamPatchState;
   onSelect: (id: string) => void;
   onBack: () => void;
 }) {
@@ -32,7 +35,7 @@ export function PatchView({
             </div>
           }
         >
-          <Page />
+          <Page steam={steam} />
         </Suspense>
       </div>
     );
@@ -41,7 +44,7 @@ export function PatchView({
   return (
     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
       {patches.map((patch) => (
-        <PatchCard
+        <NavCard
           key={patch.id}
           title={patch.title}
           description={patch.description}

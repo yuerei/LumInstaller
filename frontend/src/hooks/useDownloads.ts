@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from "react";
+import { useState, useEffect, useCallback, useRef } from "react";
 import { EventsOn } from "../../wailsjs/runtime/runtime";
 import {
   Download,
@@ -15,13 +15,15 @@ export interface DownloadState {
   total: number;
   speedBps: number;
   etaSeconds: number;
+  /** Destination folder used for this download/install. */
+  folder?: string;
   /** Human-readable status detail, e.g. "Extracting…". */
   message?: string;
   error?: string;
 }
 
 /** Mirrors the Go `DownloadProgress` struct emitted on "download:progress". */
-interface DownloadProgressEvent {
+export interface DownloadProgressEvent {
   modId: string;
   downloaded: number;
   total: number;
@@ -32,7 +34,7 @@ interface DownloadProgressEvent {
 }
 
 /** Mirrors the Go `InstallProgress` struct emitted on "install:progress". */
-interface InstallProgressEvent {
+export interface InstallProgressEvent {
   modId: string;
   extracted: number;
   total: number;
@@ -50,43 +52,184 @@ const initial: DownloadState = {
   etaSeconds: 0,
 };
 
+/**
+ * Applies a download progress tick only while the entry is in `"downloading"`.
+ * `start()` owns phase transitions so `done: true` never flashes a pack to
+ * `"done"` before extraction starts and late events never overwrite `"error"`.
+ */
+export function applyDownloadProgress(
+  prev: Record<string, DownloadState>,
+  p: DownloadProgressEvent,
+): Record<string, DownloadState> {
+  const cur = prev[p.modId];
+  if (cur?.status !== "downloading") return prev;
+  return {
+    ...prev,
+    [p.modId]: {
+      ...cur,
+      status: "downloading",
+      percent: p.percent,
+      downloaded: p.downloaded,
+      total: p.total,
+      speedBps: p.speedBps,
+      etaSeconds: p.etaSeconds,
+    },
+  };
+}
+
+/**
+ * Applies an install/extract progress tick only while the entry is in
+ * `"extracting"`. `start()` owns the final transition to `"done"` / `"error"`.
+ */
+export function applyInstallProgress(
+  prev: Record<string, DownloadState>,
+  p: InstallProgressEvent,
+): Record<string, DownloadState> {
+  const cur = prev[p.modId];
+  if (cur?.status !== "extracting") return prev;
+  return {
+    ...prev,
+    [p.modId]: {
+      ...cur,
+      status: "extracting",
+      percent: p.percent,
+      message: p.message,
+    },
+  };
+}
+
+export interface InstallDeps {
+  inFlight: Set<string>;
+  setDownloads: (
+    updater: (
+      prev: Record<string, DownloadState>,
+    ) => Record<string, DownloadState>,
+  ) => void;
+  download: typeof Download;
+  installMinecraftPack: typeof InstallMinecraftPack;
+  recordInstalledMod: typeof RecordInstalledMod;
+}
+
+export async function runModInstall(
+  mod: Mod,
+  destFolder: string,
+  deps: InstallDeps,
+  onInstalled?: (rec: InstalledMod) => void,
+): Promise<boolean> {
+  if (!destFolder || deps.inFlight.has(mod.id)) return false;
+  deps.inFlight.add(mod.id);
+
+  deps.setDownloads((prev) => ({
+    ...prev,
+    [mod.id]: { ...initial, status: "downloading", folder: destFolder },
+  }));
+
+  try {
+    const zipPath = await deps.download(
+      mod.id,
+      mod.url,
+      destFolder,
+      mod.filename,
+    );
+
+    const isPack = isMinecraftPack(mod);
+    const loader = mod.loader === "fabric" ? "fabric" : "forge";
+    const instanceName = isPack ? mod.instanceName || mod.name : "";
+    let installPath = zipPath;
+
+    // Minecraft modpacks: extract into a PrismLauncher instance.
+    if (isPack) {
+      deps.setDownloads((prev) => ({
+        ...prev,
+        [mod.id]: {
+          ...(prev[mod.id] ?? initial),
+          status: "extracting",
+          percent: 0,
+          folder: destFolder,
+          message: "Preparing instance…",
+        },
+      }));
+      const loaderVersion =
+        loader === "fabric" ? mod.fabric || "" : mod.forge || "";
+      installPath = await deps.installMinecraftPack(
+        mod.id,
+        zipPath,
+        instanceName,
+        mod.minecraft || "",
+        loader,
+        loaderVersion,
+      );
+    }
+
+    // Persist the install so it's remembered across restarts.
+    try {
+      await deps.recordInstalledMod(
+        mod.id,
+        mod.name,
+        mod.game,
+        mod.version || "",
+        isPack ? loader : "",
+        mod.minecraft || "",
+        instanceName,
+        installPath,
+      );
+      onInstalled?.({
+        id: mod.id,
+        name: mod.name,
+        game: mod.game,
+        version: mod.version || "",
+        loader: isPack ? loader : "",
+        minecraft: mod.minecraft || "",
+        instanceName,
+        path: installPath,
+        installedAt: new Date().toISOString(),
+      });
+    } catch (e) {
+      console.error("record install failed", e);
+    }
+
+    deps.setDownloads((prev) => ({
+      ...prev,
+      [mod.id]: {
+        ...(prev[mod.id] ?? initial),
+        status: "done",
+        percent: 100,
+        folder: destFolder,
+      },
+    }));
+    return true;
+  } catch (e) {
+    deps.setDownloads((prev) => ({
+      ...prev,
+      [mod.id]: {
+        ...(prev[mod.id] ?? initial),
+        status: "error",
+        folder: destFolder,
+        error: String(e instanceof Error ? e.message : e),
+      },
+    }));
+    return false;
+  } finally {
+    deps.inFlight.delete(mod.id);
+  }
+}
+
 export function useDownloads() {
   const [downloads, setDownloads] = useState<Record<string, DownloadState>>({});
+  const inFlightRef = useRef<Set<string>>(new Set());
 
   useEffect(() => {
     const offDownload = EventsOn(
       "download:progress",
       (p: DownloadProgressEvent) => {
-        setDownloads((prev) => {
-          // Once we flip to extracting, ignore late download events.
-          if (prev[p.modId]?.status === "extracting") return prev;
-          return {
-            ...prev,
-            [p.modId]: {
-              status: p.done ? "done" : "downloading",
-              percent: p.percent,
-              downloaded: p.downloaded,
-              total: p.total,
-              speedBps: p.speedBps,
-              etaSeconds: p.etaSeconds,
-            },
-          };
-        });
+        setDownloads((prev) => applyDownloadProgress(prev, p));
       },
     );
 
     const offInstall = EventsOn(
       "install:progress",
       (p: InstallProgressEvent) => {
-        setDownloads((prev) => ({
-          ...prev,
-          [p.modId]: {
-            ...(prev[p.modId] ?? initial),
-            status: p.done ? "done" : "extracting",
-            percent: p.percent,
-            message: p.message,
-          },
-        }));
+        setDownloads((prev) => applyInstallProgress(prev, p));
       },
     );
 
@@ -97,94 +240,19 @@ export function useDownloads() {
   }, []);
 
   const start = useCallback(
-    async (
-      mod: Mod,
-      destFolder: string,
-      onInstalled?: (rec: InstalledMod) => void,
-    ) => {
-      setDownloads((prev) => ({
-        ...prev,
-        [mod.id]: { ...initial, status: "downloading" },
-      }));
-      try {
-        const zipPath = await Download(
-          mod.id,
-          mod.url,
-          destFolder,
-          mod.filename,
-        );
-
-        let installPath = destFolder;
-        const loader = mod.loader === "fabric" ? "fabric" : "forge";
-
-        // Minecraft modpacks: extract into a PrismLauncher instance.
-        if (isMinecraftPack(mod)) {
-          setDownloads((prev) => ({
-            ...prev,
-            [mod.id]: {
-              ...(prev[mod.id] ?? initial),
-              status: "extracting",
-              message: "Preparing instance…",
-            },
-          }));
-          const loaderVersion =
-            loader === "fabric" ? mod.fabric || "" : mod.forge || "";
-          installPath = await InstallMinecraftPack(
-            mod.id,
-            zipPath,
-            mod.instanceName || mod.name,
-            mod.minecraft || "",
-            loader,
-            loaderVersion,
-          );
-        }
-
-        // Persist the install so it's remembered across restarts.
-        try {
-          await RecordInstalledMod(
-            mod.id,
-            mod.name,
-            mod.game,
-            mod.version || "",
-            isMinecraftPack(mod) ? loader : "",
-            mod.minecraft || "",
-            mod.instanceName || "",
-            installPath,
-          );
-          onInstalled?.({
-            id: mod.id,
-            name: mod.name,
-            game: mod.game,
-            version: mod.version || "",
-            loader: isMinecraftPack(mod) ? loader : "",
-            minecraft: mod.minecraft || "",
-            instanceName: mod.instanceName || "",
-            path: installPath,
-            installedAt: new Date().toISOString(),
-          });
-        } catch (e) {
-          console.error("record install failed", e);
-        }
-
-        setDownloads((prev) => ({
-          ...prev,
-          [mod.id]: {
-            ...(prev[mod.id] ?? initial),
-            status: "done",
-            percent: 100,
-          },
-        }));
-      } catch (e) {
-        setDownloads((prev) => ({
-          ...prev,
-          [mod.id]: {
-            ...(prev[mod.id] ?? initial),
-            status: "error",
-            error: String(e),
-          },
-        }));
-      }
-    },
+    (mod: Mod, destFolder: string, onInstalled?: (rec: InstalledMod) => void) =>
+      runModInstall(
+        mod,
+        destFolder,
+        {
+          inFlight: inFlightRef.current,
+          setDownloads,
+          download: Download,
+          installMinecraftPack: InstallMinecraftPack,
+          recordInstalledMod: RecordInstalledMod,
+        },
+        onInstalled,
+      ),
     [],
   );
 

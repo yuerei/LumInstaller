@@ -90,7 +90,7 @@ export function Sidebar({
       </nav>
 
       <div className="border-t border-border p-4 text-[11px] text-muted-foreground">
-        v{version || "0.1.0"}
+        {version ? `v${version}` : "\u00A0"}
       </div>
     </aside>
   );
