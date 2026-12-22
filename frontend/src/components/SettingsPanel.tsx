@@ -1,25 +1,70 @@
-import { useEffect } from "react";
-import { Folder, FolderOpen, Check, Sparkles } from "lucide-react";
+import { useEffect, useState } from "react";
+import { AlertCircle, Folder, FolderOpen, Check, Sparkles } from "lucide-react";
 import { Card, CardContent } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
-import { ChooseFolder } from "../../wailsjs/go/main/App";
+import { ChooseFolder, VerifyGameFile } from "../../wailsjs/go/main/App";
 
 export function SettingsPanel({
   games,
   folders,
   defaults,
+  requiredFiles = {},
   onEnsureDefaults,
   onSetFolder,
 }: {
   games: string[];
   folders: Record<string, string>;
   defaults: Record<string, string>;
+  requiredFiles?: Record<string, string>;
   onEnsureDefaults: (games: string[]) => Promise<void>;
   onSetFolder: (game: string, path: string) => void;
 }) {
+  const [missingFiles, setMissingFiles] = useState<Record<string, boolean>>({});
+
   useEffect(() => {
     onEnsureDefaults(games);
   }, [games, onEnsureDefaults]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const checks = games
+      .map((game) => ({
+        game,
+        path: folders[game],
+        reqFile: requiredFiles[game],
+      }))
+      .filter(
+        (entry): entry is { game: string; path: string; reqFile: string } =>
+          Boolean(entry.path && entry.reqFile),
+      );
+
+    if (checks.length === 0) {
+      setMissingFiles({});
+      return;
+    }
+
+    Promise.all(
+      checks.map(async ({ game, path, reqFile }) => {
+        try {
+          await VerifyGameFile(path, reqFile);
+          return [game, false] as const;
+        } catch {
+          return [game, true] as const;
+        }
+      }),
+    ).then((results) => {
+      if (cancelled) return;
+      const next: Record<string, boolean> = {};
+      for (const [game, missing] of results) {
+        if (missing) next[game] = true;
+      }
+      setMissingFiles(next);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [games, folders, requiredFiles]);
 
   async function pick(game: string) {
     try {
@@ -41,6 +86,8 @@ export function SettingsPanel({
         const def = defaults[game];
         const hasDefault = Boolean(def);
         const isDefault = Boolean(path) && path === def;
+        const reqFile = requiredFiles[game];
+        const isMissing = Boolean(path && reqFile && missingFiles[game]);
         return (
           <Card key={game}>
             <CardContent className="flex items-center gap-4 py-4">
@@ -51,15 +98,25 @@ export function SettingsPanel({
               <div className="flex-1 min-w-0">
                 <h3 className="font-medium">{game}</h3>
                 {path ? (
-                  <p className="text-xs text-muted-foreground truncate flex items-center gap-1 mt-0.5">
-                    <Check className="size-3.5 text-brand shrink-0" />
-                    {path}
-                    {isDefault && (
-                      <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide font-mono">
-                        default
-                      </span>
+                  <>
+                    <p className="text-xs text-muted-foreground truncate flex items-center gap-1 mt-0.5">
+                      {!isMissing && (
+                        <Check className="size-3.5 text-brand shrink-0" />
+                      )}
+                      {path}
+                      {isDefault && (
+                        <span className="ml-1 rounded bg-muted px-1.5 py-0.5 text-[10px] uppercase tracking-wide font-mono">
+                          default
+                        </span>
+                      )}
+                    </p>
+                    {isMissing && reqFile && (
+                      <p className="text-xs text-amber-400/90 flex items-center gap-1 mt-1">
+                        <AlertCircle className="size-3.5 shrink-0" />
+                        {reqFile} not found in this folder
+                      </p>
                     )}
-                  </p>
+                  </>
                 ) : (
                   <p className="text-xs text-amber-400/80 mt-0.5">
                     No folder set

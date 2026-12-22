@@ -64,6 +64,7 @@ export function parseCatalog(raw: string): Catalog {
     instanceName: optString(m.instanceName),
     extractTo: optString(m.extractTo),
     extractSubdir: optString(m.extractSubdir),
+    requireFile: optString(m.requireFile),
   }));
 
   return {

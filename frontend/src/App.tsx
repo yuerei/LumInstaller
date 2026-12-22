@@ -30,6 +30,17 @@ function App() {
     [catalog],
   );
 
+  const requiredFiles = useMemo(() => {
+    const map: Record<string, string> = {};
+    for (const mod of catalog.mods) {
+      const req = mod.requireFile?.trim();
+      if (req && !map[mod.game]) {
+        map[mod.game] = req;
+      }
+    }
+    return map;
+  }, [catalog]);
+
   const { folders, defaults, setFolder, ensureDefaults } =
     useGameFolders(gameList);
   const { downloads, start: startDownload } = useDownloads();
@@ -116,6 +127,7 @@ function App() {
               games={gameList}
               folders={folders}
               defaults={defaults}
+              requiredFiles={requiredFiles}
               onEnsureDefaults={ensureDefaults}
               onSetFolder={setFolder}
             />

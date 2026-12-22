@@ -187,6 +187,7 @@ describe("runModInstall", () => {
     const installMinecraftPack = vi.fn();
     const installZipMod = vi.fn();
     const recordInstalledMod = vi.fn(async () => {});
+    const verifyGameFile = vi.fn(async () => {});
     const onInstalled = vi.fn<(rec: InstalledMod) => void>();
 
     const deps = {
@@ -202,6 +203,7 @@ describe("runModInstall", () => {
       installMinecraftPack,
       installZipMod,
       recordInstalledMod,
+      verifyGameFile,
     };
 
     const first = runModInstall(plainMod, "C:\\Mods\\GTAV", deps, onInstalled);
@@ -216,6 +218,7 @@ describe("runModInstall", () => {
 
     expect(installMinecraftPack).not.toHaveBeenCalled();
     expect(installZipMod).not.toHaveBeenCalled();
+    expect(verifyGameFile).not.toHaveBeenCalled();
     expect(recordInstalledMod).toHaveBeenCalledWith(
       "gtav-menu",
       "Menu",
@@ -250,6 +253,7 @@ describe("runModInstall", () => {
       installMinecraftPack: vi.fn(async () => "C:\\Prism\\instances\\Cool Pack"),
       installZipMod: vi.fn(),
       recordInstalledMod: vi.fn(async () => {}),
+      verifyGameFile: vi.fn(async () => {}),
     };
 
     const ok = await runModInstall(packMod, "C:\\Prism\\instances", deps);
@@ -294,6 +298,7 @@ describe("runModInstall", () => {
       installMinecraftPack: vi.fn(),
       installZipMod: vi.fn(),
       recordInstalledMod: vi.fn(),
+      verifyGameFile: vi.fn(async () => {}),
     };
 
     const ok = await runModInstall(plainMod, "C:\\Mods", deps);
@@ -325,6 +330,7 @@ describe("runModInstall", () => {
       installMinecraftPack: vi.fn(),
       installZipMod: vi.fn(async () => "C:\\Games\\GTFO"),
       recordInstalledMod: vi.fn(async () => {}),
+      verifyGameFile: vi.fn(async () => {}),
     };
 
     const ok = await runModInstall(
@@ -385,6 +391,7 @@ describe("runModInstall", () => {
       installMinecraftPack: vi.fn(),
       installZipMod: vi.fn(async () => "C:\\Games\\GTFO\\BepInEx\\plugins"),
       recordInstalledMod: vi.fn(async () => {}),
+      verifyGameFile: vi.fn(async () => {}),
     };
 
     const ok = await runModInstall(pluginMod, "C:\\Games\\GTFO", deps);
@@ -407,5 +414,88 @@ describe("runModInstall", () => {
       "C:\\Games\\GTFO\\BepInEx\\plugins",
     );
     expect(state[pluginMod.id].status).toBe("done");
+  });
+
+  it("calls verifyGameFile before download when mod.requireFile is set", async () => {
+    let state: Record<string, DownloadState> = {};
+    const calls: string[] = [];
+    const verifiedMod: Mod = {
+      ...extractedZipMod,
+      requireFile: "GTFO.exe",
+    };
+    const deps = {
+      inFlight: new Set<string>(),
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      verifyGameFile: vi.fn(async () => {
+        calls.push("verify");
+      }),
+      download: vi.fn(async () => {
+        calls.push("download");
+        return "C:\\Games\\GTFO\\BepInEx-BepInExPack_GTFO-3.2.4.zip";
+      }),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(async () => {
+        calls.push("extract");
+        return "C:\\Games\\GTFO";
+      }),
+      recordInstalledMod: vi.fn(async () => {}),
+    };
+
+    const ok = await runModInstall(verifiedMod, "C:\\Games\\GTFO", deps);
+    expect(ok).toBe(true);
+    expect(deps.verifyGameFile).toHaveBeenCalledWith(
+      "C:\\Games\\GTFO",
+      "GTFO.exe",
+    );
+    expect(calls).toEqual(["verify", "download", "extract"]);
+    expect(state[verifiedMod.id].status).toBe("done");
+  });
+
+  it("aborts with error without downloading when verifyGameFile fails", async () => {
+    let state: Record<string, DownloadState> = {};
+    const inFlight = new Set<string>();
+    const verifiedMod: Mod = {
+      ...extractedZipMod,
+      requireFile: "GTFO.exe",
+    };
+    const errMsg =
+      "GTFO.exe not found in C:\\WrongFolder — select the game folder in Settings";
+    const deps = {
+      inFlight,
+      setDownloads: (
+        updater: (
+          prev: Record<string, DownloadState>,
+        ) => Record<string, DownloadState>,
+      ) => {
+        state = updater(state);
+      },
+      verifyGameFile: vi.fn(async () => {
+        throw new Error(errMsg);
+      }),
+      download: vi.fn(),
+      installMinecraftPack: vi.fn(),
+      installZipMod: vi.fn(),
+      recordInstalledMod: vi.fn(),
+    };
+
+    const ok = await runModInstall(verifiedMod, "C:\\WrongFolder", deps);
+    expect(ok).toBe(false);
+    expect(deps.verifyGameFile).toHaveBeenCalledWith(
+      "C:\\WrongFolder",
+      "GTFO.exe",
+    );
+    expect(deps.download).not.toHaveBeenCalled();
+    expect(deps.installZipMod).not.toHaveBeenCalled();
+    expect(deps.installMinecraftPack).not.toHaveBeenCalled();
+    expect(deps.recordInstalledMod).not.toHaveBeenCalled();
+    expect(state[verifiedMod.id].status).toBe("error");
+    expect(state[verifiedMod.id].error).toBe(errMsg);
+    expect(inFlight.size).toBe(0);
   });
 });

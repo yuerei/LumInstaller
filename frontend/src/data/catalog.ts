@@ -31,6 +31,8 @@ export interface Mod {
   extractTo?: string;
   /** Optional subfolder inside the zip whose contents are extracted with prefix stripped. */
   extractSubdir?: string;
+  /** Relative file path that must exist in the game folder before installing, e.g. "GTFO.exe". */
+  requireFile?: string;
 }
 
 export interface Catalog {

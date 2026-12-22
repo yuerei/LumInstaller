@@ -82,6 +82,10 @@ export function RemoveInstalled(arg1) {
   return window['go']['main']['App']['RemoveInstalled'](arg1);
 }
 
+export function VerifyGameFile(arg1, arg2) {
+  return window['go']['main']['App']['VerifyGameFile'](arg1, arg2);
+}
+
 export function Version() {
   return window['go']['main']['App']['Version']();
 }

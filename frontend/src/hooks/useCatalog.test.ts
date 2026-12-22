@@ -33,6 +33,7 @@ describe("parseCatalog", () => {
           version: "3.2.4",
           extractTo: ".",
           extractSubdir: "BepInExPack_GTFO",
+          requireFile: "GTFO.exe",
         },
       ],
     });
@@ -57,6 +58,7 @@ describe("parseCatalog", () => {
       instanceName: "PackOne",
       extractTo: undefined,
       extractSubdir: undefined,
+      requireFile: undefined,
     });
     expect(catalog.mods[1]).toEqual({
       id: "bepinexpack-gtfo",
@@ -74,6 +76,7 @@ describe("parseCatalog", () => {
       instanceName: undefined,
       extractTo: ".",
       extractSubdir: "BepInExPack_GTFO",
+      requireFile: "GTFO.exe",
     });
   });
 
@@ -98,6 +101,7 @@ describe("parseCatalog", () => {
           instanceName: 999,
           extractTo: ["."],
           extractSubdir: { bad: true },
+          requireFile: 123,
         },
         { id: 123, name: "Missing string id", game: "GTA", url: "https://x" },
         null,
@@ -121,6 +125,7 @@ describe("parseCatalog", () => {
     expect(mod.instanceName).toBeUndefined();
     expect(mod.extractTo).toBeUndefined();
     expect(mod.extractSubdir).toBeUndefined();
+    expect(mod.requireFile).toBeUndefined();
     expect(() => isMinecraftPack(mod)).not.toThrow();
     expect(isMinecraftPack(mod)).toBe(false);
     expect(() => isExtractedZipMod(mod)).not.toThrow();

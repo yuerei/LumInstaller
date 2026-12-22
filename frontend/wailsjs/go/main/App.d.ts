@@ -42,4 +42,6 @@ export function RelaunchAsAdmin():Promise<void>;
 
 export function RemoveInstalled(arg1:string):Promise<void>;
 
+export function VerifyGameFile(arg1:string,arg2:string):Promise<void>;
+
 export function Version():Promise<string>;

@@ -5,6 +5,7 @@ import {
   InstallMinecraftPack,
   InstallZipMod,
   RecordInstalledMod,
+  VerifyGameFile,
 } from "../../wailsjs/go/main/App";
 import { type Mod, isExtractedZipMod, isMinecraftPack } from "@/data/catalog";
 import type { InstalledMod } from "@/hooks/useInstalled";
@@ -110,6 +111,7 @@ export interface InstallDeps {
   installMinecraftPack: typeof InstallMinecraftPack;
   installZipMod: typeof InstallZipMod;
   recordInstalledMod: typeof RecordInstalledMod;
+  verifyGameFile: typeof VerifyGameFile;
 }
 
 export async function runModInstall(
@@ -127,6 +129,11 @@ export async function runModInstall(
   }));
 
   try {
+    const reqFile = mod.requireFile?.trim();
+    if (reqFile) {
+      await deps.verifyGameFile(destFolder, reqFile);
+    }
+
     const zipPath = await deps.download(
       mod.id,
       mod.url,
@@ -271,6 +278,7 @@ export function useDownloads() {
           installMinecraftPack: InstallMinecraftPack,
           installZipMod: InstallZipMod,
           recordInstalledMod: RecordInstalledMod,
+          verifyGameFile: VerifyGameFile,
         },
         onInstalled,
       ),
